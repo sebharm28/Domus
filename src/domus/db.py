@@ -134,6 +134,9 @@ def _migrate_reminders(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
     if "created_by" not in columns:
         conn.execute("ALTER TABLE reminders ADD COLUMN created_by TEXT NOT NULL DEFAULT 'unknown'")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
+    if "apartment" not in columns:
+        conn.execute("ALTER TABLE reminders ADD COLUMN apartment TEXT")
 
 
 def _migrate_wave2(conn: sqlite3.Connection) -> None:
@@ -299,7 +302,8 @@ def _migrate_wave8(conn: sqlite3.Connection) -> None:
             apartment_label TEXT NOT NULL,
             device_label TEXT,
             created_at TEXT NOT NULL,
-            last_seen_at TEXT NOT NULL
+            last_seen_at TEXT NOT NULL,
+            expires_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS household_otps (
@@ -317,6 +321,9 @@ def _migrate_wave8(conn: sqlite3.Connection) -> None:
             ON apartments(invite_token) WHERE invite_token IS NOT NULL;
         """
     )
+    session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(device_sessions)")}
+    if session_columns and "expires_at" not in session_columns:
+        conn.execute("ALTER TABLE device_sessions ADD COLUMN expires_at TEXT")
 
 
 def _migrate_wave5(conn: sqlite3.Connection) -> None:
@@ -1303,6 +1310,7 @@ def add_reminder(
     created_by: str,
     *,
     next_due: date | None = None,
+    apartment: str | None = None,
 ) -> Reminder:
     from domus.recurrence import first_due_date
 
@@ -1310,21 +1318,25 @@ def add_reminder(
     with connect(db_path) as conn:
         cursor = conn.execute(
             """
-            INSERT INTO reminders (text, recurrence, next_due, created_by)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO reminders (text, recurrence, next_due, created_by, apartment)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (text.strip(), recurrence, due.isoformat(), created_by),
+            (text.strip(), recurrence, due.isoformat(), created_by, apartment),
         )
         reminder_id = cursor.lastrowid
         row = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
     return _row_to_reminder(row)
 
 
-def list_reminders(db_path: Path) -> list[Reminder]:
+def list_reminders(db_path: Path, *, apartment: str | None = None) -> list[Reminder]:
+    query = "SELECT * FROM reminders"
+    params: list[str] = []
+    if apartment is not None:
+        query += " WHERE LOWER(apartment) = LOWER(?)"
+        params.append(apartment)
+    query += " ORDER BY next_due ASC, id ASC"
     with connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM reminders ORDER BY next_due ASC, id ASC"
-        ).fetchall()
+        rows = conn.execute(query, params).fetchall()
     return [_row_to_reminder(row) for row in rows]
 
 
@@ -1366,19 +1378,39 @@ def _find_reminder(conn: sqlite3.Connection, item_text: str) -> sqlite3.Row | No
     return next((row for row in rows if normalized in row["text"].lower()), None)
 
 
-def remove_reminder(db_path: Path, item_text: str) -> Reminder | None:
+def _reminder_in_apartment(row: sqlite3.Row, apartment: str | None) -> bool:
+    if apartment is None:
+        return True
+    return (row["apartment"] or "").strip().lower() == apartment.strip().lower()
+
+
+def remove_reminder(db_path: Path, item_text: str, *, apartment: str | None = None) -> Reminder | None:
     with connect(db_path) as conn:
-        match = _find_reminder(conn, item_text)
+        normalized = item_text.strip().lower()
+        rows = conn.execute("SELECT * FROM reminders ORDER BY id ASC").fetchall()
+        match = next(
+            (
+                row
+                for row in rows
+                if normalized in row["text"].lower() and _reminder_in_apartment(row, apartment)
+            ),
+            None,
+        )
         if match is None:
             return None
         conn.execute("DELETE FROM reminders WHERE id = ?", (match["id"],))
     return _row_to_reminder(match)
 
 
-def remove_reminder_by_id(db_path: Path, reminder_id: int) -> Reminder | None:
+def remove_reminder_by_id(
+    db_path: Path,
+    reminder_id: int,
+    *,
+    apartment: str | None = None,
+) -> Reminder | None:
     with connect(db_path) as conn:
         row = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
-        if row is None:
+        if row is None or not _reminder_in_apartment(row, apartment):
             return None
         conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
     return _row_to_reminder(row)
@@ -1390,13 +1422,20 @@ def get_reminder_by_id(db_path: Path, reminder_id: int) -> Reminder | None:
     return _row_to_reminder(row) if row else None
 
 
-def cancel_one_shot_by_id(db_path: Path, reminder_id: int) -> OneShotReminder | None:
+def cancel_one_shot_by_id(
+    db_path: Path,
+    reminder_id: int,
+    *,
+    chat_id: int | None = None,
+) -> OneShotReminder | None:
     with connect(db_path) as conn:
         row = conn.execute(
             "SELECT * FROM one_shot_reminders WHERE id = ? AND sent = 0",
             (reminder_id,),
         ).fetchone()
         if row is None:
+            return None
+        if chat_id is not None and int(row["chat_id"]) != int(chat_id):
             return None
         conn.execute("DELETE FROM one_shot_reminders WHERE id = ?", (reminder_id,))
     return _row_to_one_shot(row)

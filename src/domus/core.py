@@ -160,14 +160,14 @@ def delete_item(db_path: Path, todo_id: int) -> Todo | None:
     return delete_todo_by_id(db_path, todo_id)
 
 
-def list_recipes(db_path: Path) -> list[Food]:
-    """All known recipes/meal ideas, for a recipe-overview screen."""
-    return list_foods(db_path)
+def list_recipes(db_path: Path, apartment: str | None = None) -> list[Food]:
+    """Recipes visible to one household: shared catalog plus that household's own."""
+    return list_foods(db_path, apartment=apartment)
 
 
-def list_recipe_tags(db_path: Path) -> list[str]:
+def list_recipe_tags(db_path: Path, apartment: str | None = None) -> list[str]:
     """Distinct recipe tags for filtering."""
-    return list_tags(db_path)
+    return list_tags(db_path, apartment=apartment)
 
 
 def plan_recipe(db_path: Path, name: str, *, created_by: str = "You") -> str:

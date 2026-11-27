@@ -215,8 +215,26 @@ function clearCurrentUser() {
   if (profileChip) profileChip.hidden = true;
 }
 
-function signOutOnDevice() {
-  localStorage.removeItem(SESSION_STORAGE_KEY);
+async function signOutOnDevice(allDevices = false) {
+  const token = getActiveSessionToken();
+  if (token) {
+    try {
+      await fetch(allDevices ? "/api/auth/logout-all" : "/api/auth/logout", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      });
+    } catch (_) {
+      /* still drop the local session */
+    }
+  }
+  if (token) {
+    const tokens = loadStoredSessionTokens().filter((item) => item !== token);
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(tokens));
+  }
   localStorage.removeItem(ACTIVE_SESSION_KEY);
   clearCurrentUser();
   state.entities = [];
@@ -226,7 +244,7 @@ function signOutOnDevice() {
   renderProfilePicker();
   updateAuthSetupLayout();
   openProfilePicker({ required: true });
-  toast("Signed out on this device.");
+  toast(allDevices ? "Signed out on all devices." : "Signed out on this device.");
 }
 
 async function reloadSessionData() {
@@ -323,6 +341,10 @@ function openProfilePicker({ required = false } = {}) {
   if (authSignOutBtn) {
     authSignOutBtn.hidden = required || !getUserId();
   }
+  const authSignOutAllBtn = document.getElementById("auth-sign-out-all");
+  if (authSignOutAllBtn) {
+    authSignOutAllBtn.hidden = required || !getUserId();
+  }
   if (authSetupToggle) authSetupToggle.setAttribute("aria-expanded", "false");
   renderProfilePicker();
   refreshEntityList().then(() => {
@@ -375,7 +397,7 @@ function selectEntity(sessionToken) {
 
 async function refreshEntityList() {
   const tokens = loadStoredSessionTokens();
-  if (tokens.length === 0) {
+  if (!getActiveSessionToken() || tokens.length === 0) {
     state.entities = [];
     renderProfilePicker();
     updateAuthSetupLayout();
@@ -858,12 +880,29 @@ tabbar.querySelectorAll(".tab").forEach((tab) => {
 document.getElementById("home-chat-cta")?.addEventListener("click", () => switchView("chat"));
 
 // ---- API ------------------------------------------------------------------
+let authRedirecting = false;
+
+function forceLogin() {
+  if (authRedirecting) return;
+  authRedirecting = true;
+  const active = getActiveSessionToken();
+  if (active) {
+    const tokens = loadStoredSessionTokens().filter((token) => token !== active);
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(tokens));
+  }
+  localStorage.removeItem(ACTIVE_SESSION_KEY);
+  clearCurrentUser();
+  state.entities = [];
+  openProfilePicker({ required: true });
+  authRedirecting = false;
+}
+
 async function api(path, body) {
   const headers = {};
   const token = getActiveSessionToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   const opts = body
-    ? { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ ...body, session_token: token || body.session_token }) }
+    ? { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) }
     : { headers };
   const res = await fetch(path, opts);
   const text = await res.text();
@@ -876,6 +915,14 @@ async function api(path, body) {
         res.ok ? "Invalid server response" : `Server error (${res.status}) — restart ui/server.py?`
       );
     }
+  }
+  if (res.status === 401) {
+    const publicAuth = path.startsWith("/api/auth/login")
+      || path.startsWith("/api/auth/join")
+      || path.startsWith("/api/auth/create-household")
+      || path.startsWith("/api/auth/invite");
+    if (!publicAuth) forceLogin();
+    throw new Error(data.error || "unauthorized");
   }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
@@ -896,6 +943,14 @@ async function loadHousehold() {
     }
     const results = await Promise.all(requests);
     const [profiles, settings, stats, reminders, apartment] = results;
+    if (apartment) {
+      try {
+        const invite = await api("/api/household/join-code");
+        apartment.join_code = invite.join_code;
+      } catch (_) {
+        apartment.join_code = "";
+      }
+    }
     state.profiles = profiles.profiles || [];
     state.settings = settings;
     state.stats = stats.stats || [];
@@ -3239,7 +3294,13 @@ if (profileChip) {
 
 authSignOutBtn?.addEventListener("click", () => {
   if (window.confirm("Sign out on this device? You can log in again from the welcome screen.")) {
-    signOutOnDevice();
+    signOutOnDevice(false);
+  }
+});
+
+document.getElementById("auth-sign-out-all")?.addEventListener("click", () => {
+  if (window.confirm("Sign out every device for this household member?")) {
+    signOutOnDevice(true);
   }
 });
 
@@ -3410,10 +3471,10 @@ document.addEventListener("keydown", (e) => {
 // ---- boot -----------------------------------------------------------------
 async function boot() {
   await initProfiles();
-  loadRecipes();
   initConverter();
   updateHomeContext();
   if (getUserId()) {
+    loadRecipes();
     await reloadSessionData();
   }
 }

@@ -355,10 +355,17 @@ def handle_intent(
     if intent.name == "missing_ingredients":
         return handle_missing_ingredients(intent.item or "", db_path, meal_name=intent.item)
 
+    actor_apartment = _default_apartment(db_path, telegram_user_id)
+
     if intent.name == "add_recipe":
         profile = db.get_user_profile(db_path, telegram_user_id) if telegram_user_id else None
         author = profile.display_name if profile else created_by
-        return handle_add_recipe(intent, db_path, author=author)
+        return handle_add_recipe(
+            intent,
+            db_path,
+            author=author,
+            apartment=actor_apartment,
+        )
 
     if intent.name == "add_recurring_reminder":
         return handle_add_recurring_reminder(
@@ -367,6 +374,7 @@ def handle_intent(
             created_by,
             task=intent.item,
             recurrence=intent.recurrence,
+            apartment=actor_apartment,
         )
 
     if intent.name == "add_relative_reminder":
@@ -385,13 +393,25 @@ def handle_intent(
         return reply
 
     if intent.name == "list_reminders":
-        return handle_list_reminders(db_path, chat_id=chat_id)
+        return handle_list_reminders(
+            db_path,
+            chat_id=chat_id,
+            apartment=_default_apartment(db_path, telegram_user_id),
+        )
 
     if intent.name == "remove_reminder":
-        return handle_remove_reminder(db_path, intent.item)
+        return handle_remove_reminder(
+            db_path,
+            intent.item,
+            apartment=_default_apartment(db_path, telegram_user_id),
+        )
 
     if intent.name == "ack_recurring_reminder":
-        return handle_ack_recurring_reminder(db_path, intent.item)
+        return handle_ack_recurring_reminder(
+            db_path,
+            intent.item,
+            apartment=_default_apartment(db_path, telegram_user_id),
+        )
 
     if intent.name == "log_meal":
         return handle_log_meal(intent.item or "", db_path, created_by)

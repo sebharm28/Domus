@@ -13,6 +13,7 @@ def handle_add_recurring_reminder(
     *,
     task: str | None = None,
     recurrence: str | None = None,
+    apartment: str | None = None,
 ) -> str:
     if task and recurrence:
         parsed_task, parsed_recurrence = task, recurrence
@@ -25,7 +26,13 @@ def handle_add_recurring_reminder(
             )
         parsed_task, parsed_recurrence = parsed
 
-    reminder = db.add_reminder(db_path, parsed_task, parsed_recurrence, created_by)
+    reminder = db.add_reminder(
+        db_path,
+        parsed_task,
+        parsed_recurrence,
+        created_by,
+        apartment=apartment,
+    )
     schedule = format_recurrence(reminder.recurrence)
     next_due = format_due_date(reminder.next_due)
     return f'Set recurring reminder: "{reminder.text}" ({schedule}, next: {next_due}).'
@@ -46,8 +53,13 @@ def _minutes_until(fire_at: str) -> int:
     return max(0, int(delta.total_seconds() // 60))
 
 
-def handle_list_reminders(db_path: Path, chat_id: int | None = None) -> str:
-    recurring = db.list_reminders(db_path)
+def handle_list_reminders(
+    db_path: Path,
+    chat_id: int | None = None,
+    *,
+    apartment: str | None = None,
+) -> str:
+    recurring = db.list_reminders(db_path, apartment=apartment)
     pending = db.list_pending_one_shot_reminders(db_path, chat_id=chat_id)
     recent = db.list_recent_one_shot_reminders(db_path, chat_id) if chat_id is not None else []
 
@@ -89,20 +101,30 @@ def handle_list_reminders(db_path: Path, chat_id: int | None = None) -> str:
     return "\n".join(lines)
 
 
-def handle_remove_reminder(db_path: Path, item: str | None) -> str:
+def handle_remove_reminder(
+    db_path: Path,
+    item: str | None,
+    *,
+    apartment: str | None = None,
+) -> str:
     if not item:
         return "Which recurring reminder should I remove?"
-    reminder = db.remove_reminder(db_path, item)
+    reminder = db.remove_reminder(db_path, item, apartment=apartment)
     if reminder is None:
         return f'I could not find a recurring reminder matching "{item}".'
     return f'Removed recurring reminder: "{reminder.text}".'
 
 
-def handle_ack_recurring_reminder(db_path: Path, item: str | None) -> str:
+def handle_ack_recurring_reminder(
+    db_path: Path,
+    item: str | None,
+    *,
+    apartment: str | None = None,
+) -> str:
     if not item:
         return "Which recurring task did you finish?"
     normalized = item.strip().lower()
-    for reminder in db.list_reminders(db_path):
+    for reminder in db.list_reminders(db_path, apartment=apartment):
         task = reminder.text.lower()
         if normalized in task or task in normalized:
             updated = db.advance_reminder(db_path, reminder.id)

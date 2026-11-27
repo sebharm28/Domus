@@ -30,6 +30,7 @@ class Food:
     ingredient_details: list[dict] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     author: str | None = None
+    apartment: str | None = None
 
 
 DEFAULT_FOODS: list[tuple[str, str, list[str], int, str]] = [
@@ -183,6 +184,10 @@ def _migrate_foods(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE foods ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
     if "author" not in columns:
         conn.execute("ALTER TABLE foods ADD COLUMN author TEXT")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(foods)")}
+    if "apartment" not in columns:
+        conn.execute("ALTER TABLE foods ADD COLUMN apartment TEXT")
+    _drop_food_name_unique(conn)
 
     # Backfill new columns for pre-existing rows so the UI has content to show.
     rows = conn.execute("SELECT id, meal_type, ingredients, ingredient_details, tags FROM foods").fetchall()
@@ -202,6 +207,42 @@ def _migrate_foods(conn: sqlite3.Connection) -> None:
             conn.execute(f"UPDATE foods SET {', '.join(updates)} WHERE id = ?", params)
 
 
+def _drop_food_name_unique(conn: sqlite3.Connection) -> None:
+    """Allow the same recipe title in different households."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'foods'"
+    ).fetchone()
+    if row is None or "UNIQUE" not in (row["sql"] or "").upper():
+        return
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.executescript(
+        """
+        CREATE TABLE foods_scoped (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            meal_type TEXT NOT NULL,
+            ingredients TEXT NOT NULL DEFAULT '[]',
+            prep_time_min INTEGER,
+            notes TEXT,
+            ingredient_details TEXT NOT NULL DEFAULT '[]',
+            tags TEXT NOT NULL DEFAULT '[]',
+            author TEXT,
+            apartment TEXT
+        );
+        INSERT INTO foods_scoped (
+            id, name, meal_type, ingredients, prep_time_min, notes,
+            ingredient_details, tags, author, apartment
+        )
+        SELECT
+            id, name, meal_type, ingredients, prep_time_min, notes,
+            COALESCE(ingredient_details, '[]'), COALESCE(tags, '[]'), author, apartment
+        FROM foods;
+        DROP TABLE foods;
+        ALTER TABLE foods_scoped RENAME TO foods;
+        """
+    )
+
+
 def _row_to_food(row: sqlite3.Row) -> Food:
     keys = row.keys()
     details = []
@@ -211,6 +252,7 @@ def _row_to_food(row: sqlite3.Row) -> Food:
     if "tags" in keys and row["tags"]:
         tags = json.loads(row["tags"])
     author = row["author"] if "author" in keys else None
+    apartment = row["apartment"] if "apartment" in keys else None
     return Food(
         id=row["id"],
         name=row["name"],
@@ -221,15 +263,29 @@ def _row_to_food(row: sqlite3.Row) -> Food:
         ingredient_details=details,
         tags=tags,
         author=author,
+        apartment=apartment,
     )
 
 
-def list_foods(db_path: Path, meal_type: str | None = None) -> list[Food]:
+def list_foods(
+    db_path: Path,
+    meal_type: str | None = None,
+    *,
+    apartment: str | None = None,
+) -> list[Food]:
     query = "SELECT * FROM foods"
+    clauses: list[str] = []
     params: list[str] = []
     if meal_type:
-        query += " WHERE meal_type = ?"
+        clauses.append("meal_type = ?")
         params.append(meal_type)
+    if apartment is not None:
+        clauses.append(
+            "(apartment IS NULL OR apartment = '' OR LOWER(apartment) = LOWER(?))"
+        )
+        params.append(apartment)
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY name ASC"
     with connect(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
@@ -318,6 +374,7 @@ def add_recipe(
     notes: str | None = None,
     author: str | None = None,
     prep_time_min: int | None = None,
+    apartment: str | None = None,
 ) -> Food:
     """Create a recipe with amounts per ingredient, tags and an author."""
     title = " ".join(word.capitalize() for word in name.strip().split())
@@ -338,18 +395,33 @@ def add_recipe(
     if meal_type and meal_type.lower() not in {t.lower() for t in tag_list}:
         tag_list.insert(0, meal_type)
 
+    scope = (apartment or "").strip()
     with connect(db_path) as conn:
-        existing = conn.execute(
-            "SELECT id FROM foods WHERE lower(name) = lower(?)", (title,)
-        ).fetchone()
+        if scope:
+            existing = conn.execute(
+                """
+                SELECT id FROM foods
+                WHERE lower(name) = lower(?) AND LOWER(apartment) = LOWER(?)
+                """,
+                (title, scope),
+            ).fetchone()
+        else:
+            existing = conn.execute(
+                """
+                SELECT id FROM foods
+                WHERE lower(name) = lower(?)
+                  AND (apartment IS NULL OR apartment = '')
+                """,
+                (title,),
+            ).fetchone()
         if existing is not None:
             raise ValueError(f'A recipe called "{title}" already exists.')
         cursor = conn.execute(
             """
             INSERT INTO foods
                 (name, meal_type, ingredients, prep_time_min, notes,
-                 ingredient_details, tags, author)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ingredient_details, tags, author, apartment)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -360,6 +432,7 @@ def add_recipe(
                 json.dumps(details),
                 json.dumps(tag_list),
                 author,
+                scope or None,
             ),
         )
         row = conn.execute("SELECT * FROM foods WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -466,10 +539,10 @@ def delete_recipe(db_path: Path, food_id: int) -> str | None:
     return food.name
 
 
-def list_tags(db_path: Path) -> list[str]:
+def list_tags(db_path: Path, *, apartment: str | None = None) -> list[str]:
     """Distinct recipe tags (case-insensitive), for the filter UI."""
     seen: dict[str, str] = {}
-    for food in list_foods(db_path):
+    for food in list_foods(db_path, apartment=apartment):
         for tag in food.tags:
             if tag.lower() not in seen:
                 seen[tag.lower()] = tag

@@ -169,6 +169,7 @@ def handle_add_recipe(
     db_path: Path,
     *,
     author: str | None = None,
+    apartment: str | None = None,
 ) -> str:
     name = (intent.item or "").strip()
     ingredients = [
@@ -197,6 +198,7 @@ def handle_add_recipe(
             meal_type=meal_type,
             ingredient_details=[{"name": ing, "amount": ""} for ing in ingredients],
             author=author,
+            apartment=apartment,
         )
     except ValueError as exc:
         return str(exc)

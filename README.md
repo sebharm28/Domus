@@ -29,7 +29,7 @@ PYTHONPATH=src python ui/server.py    # http://127.0.0.1:8765
 
 Open in browser → **Chat** tab for natural-language chat (Home is the daily briefing). Check **Household → Settings** for OpenRouter status.
 
-Default household (empty DB): **Sebastian** @ **Karl-Marx-Allee 5**, password **`test1234`**.
+The API requires a household login. See [Security and households](#security-and-households).
 
 ### 4. Run the Telegram bot (optional test harness)
 
@@ -68,4 +68,22 @@ logs/
   session_*.log  # one conversation log per bot session (not pushed to GitHub)
 ```
 
-Next up: recurring reminders, meal planning, status queries.
+## Security and households
+
+Each household is a separate account. Shopping, tasks, reminders, recipes you add, the meal plan, kitchen notes, bath, and the cleaning plan stay inside that household. The shared Domus recipe catalog (seeded dishes) is still visible to every household.
+
+1. Open the app and choose **Create household**. You set the household name, your name, and a password. You are the admin.
+2. In **Household**, copy the invite link (or, as a member, the legacy join code). Someone else opens the link, enters their name, and the household password or a one-time code you generate there.
+3. On another device, use **Log in** with the invite link, pick the member, and enter the password or code.
+4. **Sign out on this device** drops that browser session. **Sign out all devices** drops every session for that member.
+
+A development seed household is not created unless you set `DOMUS_DEV_SEED=1` before starting the server. Do not use that on a shared machine.
+
+Requests without a valid session get `401 {"error":"unauthorized"}`. These endpoints stay open so someone can get in:
+
+- `POST /api/auth/create-household`
+- `POST /api/auth/join`
+- `POST /api/auth/login`
+- `GET /api/auth/invite` (invite preview: household name and member names)
+
+Login and join are limited to 10 attempts per 10 minutes per IP and household.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import string
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,10 @@ INVITE_TOKEN_LENGTH = 32
 OTP_LENGTH = 6
 OTP_TTL_MINUTES = 15
 SESSION_TOKEN_LENGTH = 48
+SESSION_IDLE_DAYS = 30
 EXPORT_VERSION = 1
+PBKDF2_ITERATIONS = 600_000
+LEGACY_PBKDF2_ITERATIONS = 120_000
 
 DEFAULT_SEED_HOUSEHOLD = "Karl-Marx-Allee 5"
 DEFAULT_SEED_ADMIN = "Sebastian"
@@ -42,28 +46,64 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def hash_password(password: str) -> str:
+def _dev_seed_enabled() -> bool:
+    return os.getenv("DOMUS_DEV_SEED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _session_expiry(now: datetime | None = None) -> str:
+    base = now or _now()
+    return (base + timedelta(days=SESSION_IDLE_DAYS)).isoformat()
+
+
+def hash_password(password: str, *, iterations: int = PBKDF2_ITERATIONS) -> str:
     salt = secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
         salt.encode("utf-8"),
-        120_000,
+        iterations,
     ).hex()
-    return f"{salt}${digest}"
+    return f"{salt}${iterations}${digest}"
+
+
+def _split_password_hash(stored: str | None) -> tuple[str, int, str] | None:
+    if not stored or "$" not in stored:
+        return None
+    parts = stored.split("$")
+    if len(parts) == 3:
+        salt, raw_iterations, digest = parts
+        try:
+            iterations = int(raw_iterations)
+        except ValueError:
+            return None
+        if iterations < 1:
+            return None
+        return salt, iterations, digest
+    if len(parts) == 2:
+        salt, digest = parts
+        return salt, LEGACY_PBKDF2_ITERATIONS, digest
+    return None
 
 
 def verify_password(password: str, stored: str | None) -> bool:
-    if not stored or "$" not in stored:
+    parsed = _split_password_hash(stored)
+    if parsed is None:
         return False
-    salt, expected = stored.split("$", 1)
+    salt, iterations, expected = parsed
     digest = hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
         salt.encode("utf-8"),
-        120_000,
+        iterations,
     ).hex()
     return secrets.compare_digest(digest, expected)
+
+
+def password_needs_rehash(stored: str | None) -> bool:
+    parsed = _split_password_hash(stored)
+    if parsed is None:
+        return False
+    return parsed[1] != PBKDF2_ITERATIONS
 
 
 def generate_invite_token() -> str:
@@ -109,7 +149,8 @@ def migrate_household_auth_schema(db_path: Path) -> None:
                 apartment_label TEXT NOT NULL,
                 device_label TEXT,
                 created_at TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL
+                last_seen_at TEXT NOT NULL,
+                expires_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS household_otps (
@@ -138,6 +179,19 @@ def migrate_household_auth_schema(db_path: Path) -> None:
                 (token, row["label"]),
             )
 
+        session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(device_sessions)")}
+        if "expires_at" not in session_columns:
+            conn.execute("ALTER TABLE device_sessions ADD COLUMN expires_at TEXT")
+        horizon = _session_expiry()
+        conn.execute(
+            """
+            UPDATE device_sessions
+            SET expires_at = ?
+            WHERE expires_at IS NULL OR expires_at = ''
+            """,
+            (horizon,),
+        )
+
 
 def create_device_session(
     db_path: Path,
@@ -150,14 +204,18 @@ def create_device_session(
     if not label:
         raise ValueError("Apartment required")
     token = generate_session_token()
-    now = _now_iso()
+    now = _now()
+    now_iso = now.isoformat()
+    expires = _session_expiry(now)
     with db.connect(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO device_sessions (token, user_id, apartment_label, device_label, created_at, last_seen_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO device_sessions (
+                token, user_id, apartment_label, device_label, created_at, last_seen_at, expires_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (token, user_id, label, device_label, now, now),
+            (token, user_id, label, device_label, now_iso, now_iso, expires),
         )
     return token
 
@@ -165,22 +223,42 @@ def create_device_session(
 def resolve_session(db_path: Path, token: str | None) -> dict | None:
     if not token:
         return None
-    now = _now_iso()
+    cleaned = token.strip()
+    now = _now()
+    now_iso = now.isoformat()
     with db.connect(db_path) as conn:
         row = conn.execute(
             """
-            SELECT s.user_id, s.apartment_label, u.display_name
+            SELECT s.user_id, s.apartment_label, s.expires_at, u.display_name
             FROM device_sessions s
             LEFT JOIN users u ON u.telegram_user_id = s.user_id
             WHERE s.token = ?
             """,
-            (token.strip(),),
+            (cleaned,),
         ).fetchone()
         if not row:
             return None
+        expires_at = row["expires_at"]
+        if not expires_at:
+            conn.execute("DELETE FROM device_sessions WHERE token = ?", (cleaned,))
+            return None
+        try:
+            expiry = datetime.fromisoformat(expires_at)
+        except ValueError:
+            conn.execute("DELETE FROM device_sessions WHERE token = ?", (cleaned,))
+            return None
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if expiry <= now:
+            conn.execute("DELETE FROM device_sessions WHERE token = ?", (cleaned,))
+            return None
         conn.execute(
-            "UPDATE device_sessions SET last_seen_at = ? WHERE token = ?",
-            (now, token.strip()),
+            """
+            UPDATE device_sessions
+            SET last_seen_at = ?, expires_at = ?
+            WHERE token = ?
+            """,
+            (now_iso, _session_expiry(now), cleaned),
         )
     from domus.households import chat_id_for_apartment
 
@@ -192,6 +270,17 @@ def resolve_session(db_path: Path, token: str | None) -> dict | None:
         "display_name": row["display_name"] or f"User {row['user_id']}",
         "session_token": token.strip(),
     }
+
+
+def revoke_session(db_path: Path, token: str | None) -> bool:
+    if not token or not token.strip():
+        return False
+    with db.connect(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM device_sessions WHERE token = ?",
+            (token.strip(),),
+        )
+        return cursor.rowcount > 0
 
 
 def revoke_sessions_for_member(db_path: Path, user_id: int, apartment: str | None = None) -> None:
@@ -277,6 +366,12 @@ def _verify_access(db_path: Path, apartment: str, *, password: str | None, otp: 
         raise ValueError("Invalid or expired code")
 
     if password and verify_password(password, password_hash):
+        if password_needs_rehash(password_hash):
+            with db.connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE apartments SET password_hash = ? WHERE label = ?",
+                    (hash_password(password), label),
+                )
         return
     if password_hash is None and password:
         raise ValueError("Household password not set — use OTP from admin or ask admin to set a password")
@@ -664,7 +759,7 @@ def _rows_for_table(conn, table: str, apartment: str, *, shared_shopping: bool =
         return [
             dict(row)
             for row in conn.execute(
-                "SELECT * FROM todos WHERE apartment = ? OR (apartment IS NULL AND category = 'shopping')",
+                "SELECT * FROM todos WHERE apartment = ?",
                 (apartment,),
             ).fetchall()
         ]
@@ -1110,27 +1205,64 @@ def prune_orphan_users(db_path: Path) -> int:
     return removed
 
 
+def _backfill_single_household_scope(db_path: Path) -> None:
+    """Tag legacy unscoped rows when this database still has one household."""
+    with db.connect(db_path) as conn:
+        apartments = conn.execute("SELECT label FROM apartments ORDER BY label").fetchall()
+        if len(apartments) != 1:
+            return
+        label = apartments[0]["label"]
+        todo_columns = {row["name"] for row in conn.execute("PRAGMA table_info(todos)")}
+        if "apartment" in todo_columns:
+            conn.execute(
+                """
+                UPDATE todos
+                SET apartment = ?
+                WHERE apartment IS NULL OR apartment = ''
+                """,
+                (label,),
+            )
+        reminder_columns = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
+        if "apartment" in reminder_columns:
+            conn.execute(
+                """
+                UPDATE reminders
+                SET apartment = ?
+                WHERE apartment IS NULL OR apartment = ''
+                """,
+                (label,),
+            )
+        food_columns = {row["name"] for row in conn.execute("PRAGMA table_info(foods)")}
+        if "apartment" in food_columns and "author" in food_columns:
+            conn.execute(
+                """
+                UPDATE foods
+                SET apartment = ?
+                WHERE (apartment IS NULL OR apartment = '')
+                  AND author IS NOT NULL
+                  AND lower(author) != 'domus'
+                """,
+                (label,),
+            )
+
+
 def init_household_auth(db_path: Path) -> None:
-    """Schema migration, invite tokens, optional seed household."""
+    """Schema migration, invite tokens, and a dev seed only when DOMUS_DEV_SEED=1."""
     migrate_household_auth_schema(db_path)
     profiles = db.list_user_profiles(db_path)
-    if not profiles:
+    if _dev_seed_enabled() and not profiles:
         create_household_account(
             db_path,
             DEFAULT_SEED_HOUSEHOLD,
             DEFAULT_SEED_ADMIN,
             DEFAULT_SEED_PASSWORD,
         )
+        _backfill_single_household_scope(db_path)
         return
 
-    # Backfill auth on existing households (e.g. Karl-Marx-Allee 5 from v1).
     with db.connect(db_path) as conn:
         rows = conn.execute(
-            """
-            SELECT label, password_hash, household_name FROM apartments
-            WHERE label = ? OR household_name IS NULL
-            """,
-            (DEFAULT_SEED_HOUSEHOLD,),
+            "SELECT label, password_hash, household_name FROM apartments"
         ).fetchall()
         for row in rows:
             label = row["label"]
@@ -1139,14 +1271,20 @@ def init_household_auth(db_path: Path) -> None:
                     "UPDATE apartments SET household_name = ? WHERE label = ?",
                     (label, label),
                 )
-            if label == DEFAULT_SEED_HOUSEHOLD:
-                if not row["password_hash"] or not verify_password(
-                    DEFAULT_SEED_PASSWORD, row["password_hash"]
-                ):
-                    conn.execute(
-                        "UPDATE apartments SET password_hash = ? WHERE label = ?",
-                        (hash_password(DEFAULT_SEED_PASSWORD), label),
-                    )
+            if (
+                _dev_seed_enabled()
+                and label == DEFAULT_SEED_HOUSEHOLD
+                and (
+                    not row["password_hash"]
+                    or not verify_password(DEFAULT_SEED_PASSWORD, row["password_hash"])
+                )
+            ):
+                conn.execute(
+                    "UPDATE apartments SET password_hash = ? WHERE label = ?",
+                    (hash_password(DEFAULT_SEED_PASSWORD), label),
+                )
 
-    consolidate_duplicate_household_members(db_path, DEFAULT_SEED_HOUSEHOLD)
+    if _dev_seed_enabled():
+        consolidate_duplicate_household_members(db_path, DEFAULT_SEED_HOUSEHOLD)
+    _backfill_single_household_scope(db_path)
     prune_orphan_users(db_path)

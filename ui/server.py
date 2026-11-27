@@ -36,6 +36,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -79,6 +80,7 @@ from domus.bath_hub import (
 from domus.household_notes import (
     create_kitchen_note,
     delete_kitchen_note,
+    get_kitchen_note,
     kitchen_notes_payload,
     update_kitchen_note,
 )
@@ -102,6 +104,7 @@ from domus.households import (
     chat_id_for_apartment,
     chat_id_for_user,
     create_apartment_with_owner,
+    ensure_apartment_join_code,
     get_or_create_apartment_chat,
     init_households,
     kick_apartment_member,
@@ -125,6 +128,8 @@ from domus.household_auth import (
     remove_member,
     rename_member,
     resolve_session,
+    revoke_session,
+    revoke_sessions_for_member,
     set_household_password,
     transfer_admin,
 )
@@ -140,26 +145,21 @@ DEFAULT_DB = REPO_ROOT / "data" / "domus_ui.db"
 DB_PATH = Path(os.getenv("DOMUS_UI_DB", os.getenv("DATABASE_PATH", str(DEFAULT_DB))))
 SETTINGS = build_settings(database_path=DB_PATH)
 
-USER_ID = 1
-
 # The "Domus" wake word is a Telegram group-chat affordance. In a dedicated app
 # you just talk, so we strip an optional leading "Domus" before routing.
 from domus.text_utils import strip_wake_word
 
-
-def _user_id_from_request(path: str, body: dict | None = None) -> int:
-    qs = parse_qs(urlparse(path).query)
-    if "user_id" in qs:
-        try:
-            return int(qs["user_id"][0])
-        except (TypeError, ValueError, IndexError):
-            pass
-    if body and body.get("user_id") is not None:
-        try:
-            return int(body["user_id"])
-        except (TypeError, ValueError):
-            pass
-    return USER_ID
+# Login, join, invite preview, and creating a household. Everything else needs a session.
+_PUBLIC_API = {
+    ("GET", "/api/auth/invite"),
+    ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/join"),
+    ("POST", "/api/auth/create-household"),
+}
+_RATE_LIMITED = {"/api/auth/login", "/api/auth/join"}
+_RATE_WINDOW_SECONDS = 10 * 60
+_RATE_MAX_ATTEMPTS = 10
+_rate_hits: dict[tuple[str, str, str], list[float]] = {}
 
 
 def _week_offset_from_request(path: str) -> int:
@@ -176,43 +176,61 @@ def _route_path(raw_path: str) -> str:
     return urlparse(raw_path).path
 
 
-def _session(user_id: int) -> dict:
-    apartment = apartment_for_user(SETTINGS.database_path, user_id)
-    chat_id = chat_id_for_user(SETTINGS.database_path, user_id)
-    profile = get_profile(SETTINGS.database_path, user_id)
-    return {
-        "user_id": user_id,
-        "apartment": apartment,
-        "chat_id": chat_id,
-        "display_name": profile.display_name if profile else "You",
-    }
+def bind_database(path: Path) -> None:
+    """Point the UI server at a database. Tests use this; the process default is data/domus_ui.db."""
+    global DB_PATH, SETTINGS
+    DB_PATH = Path(path)
+    SETTINGS = build_settings(database_path=DB_PATH)
 
 
-def _session_token_from(headers, path: str, body: dict | None = None) -> str | None:
+def _is_public_api(method: str, path: str) -> bool:
+    return (method.upper(), path) in _PUBLIC_API
+
+
+def _session_token_from(headers) -> str | None:
     auth = headers.get("Authorization", "")
     if auth.startswith("Bearer "):
         token = auth[7:].strip()
         if token:
             return token
-    if body and body.get("session_token"):
-        return str(body["session_token"]).strip()
-    qs = parse_qs(urlparse(path).query)
-    if qs.get("session_token", [""])[0].strip():
-        return qs["session_token"][0].strip()
     return None
 
 
-def _session_from_request(headers, path: str, body: dict | None = None) -> dict:
-    token = _session_token_from(headers, path, body)
-    if token:
-        resolved = resolve_session(SETTINGS.database_path, token)
-        if resolved:
-            return resolved
-    user_id = _user_id_from_request(path, body)
-    sess = _session(user_id)
-    if token:
-        sess["session_token"] = token
-    return sess
+def _session_from_request(headers, path: str, body: dict | None = None) -> dict | None:
+    """Identity comes only from a valid Bearer session. Request user ids are ignored."""
+    del path, body
+    token = _session_token_from(headers)
+    if not token:
+        return None
+    return resolve_session(SETTINGS.database_path, token)
+
+
+def reset_auth_rate_limits() -> None:
+    _rate_hits.clear()
+
+
+def _too_many_attempts(ip: str, action: str, household: str) -> bool:
+    now = time.monotonic()
+    key = (ip or "", action, (household or "").strip().lower())
+    recent = [stamp for stamp in _rate_hits.get(key, []) if now - stamp < _RATE_WINDOW_SECONDS]
+    if len(recent) >= _RATE_MAX_ATTEMPTS:
+        _rate_hits[key] = recent
+        return True
+    recent.append(now)
+    _rate_hits[key] = recent
+    return False
+
+
+def _same_label(left: str | None, right: str | None) -> bool:
+    return (left or "").strip().lower() == (right or "").strip().lower() and bool((right or "").strip())
+
+
+def _todo_in_household(todo_id: int, apartment: str | None):
+    with db.connect(SETTINGS.database_path) as conn:
+        row = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+    if row is None or not _same_label(row["apartment"], apartment):
+        return None
+    return row
 
 
 def _todo_item_dict(todo) -> dict:
@@ -242,8 +260,10 @@ def _todo_payload(apartment: str | None = None) -> list[dict]:
     return [_todo_item_dict(todo) for todo in todos]
 
 
-def _shopping_payload() -> list[dict]:
-    todos = list_open_todos(SETTINGS.database_path, category="shopping")
+def _shopping_payload(apartment: str | None = None) -> list[dict]:
+    if not apartment:
+        return []
+    todos = list_open_todos(SETTINGS.database_path, category="shopping", apartment=apartment)
     return [_todo_item_dict(todo) for todo in todos]
 
 
@@ -257,7 +277,7 @@ def _tasks_payload(apartment: str | None = None) -> list[dict]:
 
 
 def _todos_api_response(apartment: str | None) -> dict:
-    shopping = _shopping_payload()
+    shopping = _shopping_payload(apartment)
     tasks = _tasks_payload(apartment)
     return {
         "shopping": shopping,
@@ -271,18 +291,12 @@ def _profile_dict(profile) -> dict:
     chat_id = chat_id_for_apartment(SETTINGS.database_path, apartment) if apartment else chat_id_for_user(
         SETTINGS.database_path, profile.telegram_user_id
     )
-    join_code = None
-    if apartment:
-        from domus.households import apartment_payload as apt_payload
-
-        join_code = apt_payload(SETTINGS.database_path, apartment).get("join_code")
     return {
         "id": profile.telegram_user_id,
         "display_name": profile.display_name,
         "username": profile.username,
         "apartment": apartment,
         "chat_id": chat_id,
-        "join_code": join_code,
         "membership_status": membership_status(SETTINGS.database_path, profile.telegram_user_id),
         "diet": profile.diet,
         "allergies": profile.allergies,
@@ -291,8 +305,20 @@ def _profile_dict(profile) -> dict:
     }
 
 
-def _profiles_payload() -> list[dict]:
-    return [_profile_dict(profile) for profile in list_profiles(SETTINGS.database_path)]
+def _member_ids(apartment: str | None) -> set[int]:
+    if not apartment:
+        return set()
+    members = apartment_payload(SETTINGS.database_path, apartment).get("members") or []
+    return {int(member["user_id"]) for member in members}
+
+
+def _profiles_payload(apartment: str | None = None) -> list[dict]:
+    allowed = _member_ids(apartment)
+    return [
+        _profile_dict(profile)
+        for profile in list_profiles(SETTINGS.database_path)
+        if profile.telegram_user_id in allowed
+    ]
 
 
 def _next_user_id() -> int:
@@ -326,24 +352,22 @@ def _stats_payload(
 
 
 def _stats_filters_from_path(path: str, session: dict) -> tuple[str | None, int | None]:
+    """Person filter may narrow within the session household. Apartment query params are ignored."""
     qs = parse_qs(urlparse(path).query)
     apartment = session.get("apartment")
     person_id: int | None = None
-    if qs.get("apartment", [""])[0].strip().lower() == "all":
-        apartment = None
-    elif qs.get("apartment", [""])[0].strip():
-        apartment = qs["apartment"][0].strip()
-    if qs.get("person", [""])[0].strip().lower() == "all":
-        person_id = None
-    elif qs.get("person", [""])[0].strip():
+    raw_person = qs.get("person", [""])[0].strip().lower()
+    if raw_person and raw_person != "all":
         try:
-            person_id = int(qs["person"][0])
+            candidate = int(qs["person"][0])
         except (TypeError, ValueError):
-            person_id = session.get("user_id")
+            candidate = None
+        if candidate is not None and candidate in _member_ids(apartment):
+            person_id = candidate
     return apartment, person_id
 
 
-def _recipe_payload() -> list[dict]:
+def _recipe_payload(apartment: str | None = None) -> list[dict]:
     return [
         {
             "id": food.id,
@@ -356,15 +380,25 @@ def _recipe_payload() -> list[dict]:
             "prep_time_min": food.prep_time_min,
             "notes": food.notes,
         }
-        for food in list_recipes(SETTINGS.database_path)
+        for food in list_recipes(SETTINGS.database_path, apartment=apartment)
     ]
 
 
-def _recipes_response() -> dict:
+def _recipes_response(apartment: str | None = None) -> dict:
     return {
-        "recipes": _recipe_payload(),
-        "tags": list_recipe_tags(SETTINGS.database_path),
+        "recipes": _recipe_payload(apartment),
+        "tags": list_recipe_tags(SETTINGS.database_path, apartment=apartment),
     }
+
+
+def _recipe_mutable(food_id: int, apartment: str | None):
+    food = food_db.get_food(SETTINGS.database_path, food_id)
+    if food is None:
+        return None
+    owner = (food.apartment or "").strip()
+    if owner and not _same_label(owner, apartment):
+        return None
+    return food
 
 
 class DomusHandler(BaseHTTPRequestHandler):
@@ -379,19 +413,35 @@ class DomusHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        allowed_origin = os.getenv("DOMUS_ALLOWED_ORIGIN", "").strip()
+        if allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json(self) -> dict:
+        cached = getattr(self, "_json_body", None)
+        if cached is not None:
+            return cached
         length = int(self.headers.get("Content-Length", 0) or 0)
         if length == 0:
-            return {}
+            self._json_body = {}
+            return self._json_body
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw.decode("utf-8"))
+            parsed = json.loads(raw.decode("utf-8"))
+            self._json_body = parsed if isinstance(parsed, dict) else {}
         except (ValueError, UnicodeDecodeError):
-            return {}
+            self._json_body = {}
+        return self._json_body
+
+    def _require_api_session(self) -> dict | None:
+        session = _session_from_request(self.headers, self.path)
+        if not session or not session.get("apartment"):
+            self._send_json({"error": "unauthorized"}, status=401)
+            return None
+        return session
 
     def _serve_static(self, rel: str) -> None:
         rel = rel.lstrip("/") or "index.html"
@@ -409,7 +459,21 @@ class DomusHandler(BaseHTTPRequestHandler):
 
     # ---- routes --------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
-        session = _session_from_request(self.headers, self.path)
+        route = _route_path(self.path)
+        if route.startswith("/api/") and not _is_public_api("GET", route):
+            if self._require_api_session() is None:
+                return
+        session = _session_from_request(self.headers, self.path) or {
+            "user_id": None,
+            "apartment": None,
+            "chat_id": None,
+            "display_name": None,
+        }
+
+        if self.path.startswith("/api/household/join-code"):
+            code = ensure_apartment_join_code(SETTINGS.database_path, session["apartment"])
+            self._send_json({"join_code": code})
+            return
 
         if self.path.startswith("/api/household/export"):
             apartment = session.get("apartment")
@@ -465,10 +529,10 @@ class DomusHandler(BaseHTTPRequestHandler):
             self._send_json(_todos_api_response(session["apartment"]))
             return
         if self.path.startswith("/api/recipes"):
-            self._send_json(_recipes_response())
+            self._send_json(_recipes_response(session["apartment"]))
             return
         if self.path.startswith("/api/profiles"):
-            self._send_json({"profiles": _profiles_payload()})
+            self._send_json({"profiles": _profiles_payload(session["apartment"])})
             return
         if self.path.startswith("/api/settings"):
             self._send_json(settings_payload(SETTINGS))
@@ -487,6 +551,7 @@ class DomusHandler(BaseHTTPRequestHandler):
                 reminders_payload(
                     SETTINGS.database_path,
                     chat_id=session["chat_id"],
+                    apartment=session["apartment"],
                 )
             )
             return
@@ -533,7 +598,9 @@ class DomusHandler(BaseHTTPRequestHandler):
             if not apartment:
                 self._send_json({"error": "apartment required"}, status=400)
                 return
-            self._send_json(household_auth_payload(SETTINGS.database_path, apartment))
+            payload = household_auth_payload(SETTINGS.database_path, apartment)
+            payload.pop("join_code", None)
+            self._send_json(payload)
             return
         if self.path.startswith("/api/cleaning-plan"):
             apartment = session["apartment"]
@@ -570,6 +637,32 @@ class DomusHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = _route_path(self.path)
+        if path.startswith("/api/") and not _is_public_api("POST", path):
+            if self._require_api_session() is None:
+                return
+        if path in _RATE_LIMITED:
+            body = self._read_json()
+            household_key = str(
+                body.get("invite_token") or body.get("household_name") or body.get("apartment") or ""
+            )
+            ip = self.client_address[0] if self.client_address else ""
+            if _too_many_attempts(ip, path, household_key):
+                self._send_json({"error": "too many attempts"}, status=429)
+                return
+        if path == "/api/auth/logout":
+            revoke_session(SETTINGS.database_path, _session_token_from(self.headers))
+            self._send_json({"ok": True})
+            return
+        if path == "/api/auth/logout-all":
+            session = _session_from_request(self.headers, self.path) or {}
+            if session.get("user_id") is not None:
+                revoke_sessions_for_member(
+                    SETTINGS.database_path,
+                    int(session["user_id"]),
+                    session.get("apartment"),
+                )
+            self._send_json({"ok": True})
+            return
         if path == "/api/message":
             body = self._read_json()
             text = strip_wake_word((body.get("text") or "").strip())
@@ -597,6 +690,7 @@ class DomusHandler(BaseHTTPRequestHandler):
                     "reminders": reminders_payload(
                         SETTINGS.database_path,
                         chat_id=session["chat_id"],
+                        apartment=session["apartment"],
                     ),
                 }
             )
@@ -611,6 +705,9 @@ class DomusHandler(BaseHTTPRequestHandler):
                 return
             done = bool(body.get("done", True))
             session = _session_from_request(self.headers, self.path, body)
+            if _todo_in_household(todo_id, session["apartment"]) is None:
+                self._send_json({"error": "not found"}, status=404)
+                return
             user_id = session["user_id"]
             set_todo_done(
                 SETTINGS.database_path,
@@ -637,6 +734,9 @@ class DomusHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "invalid assigned_to_user_id"}, status=400)
                     return
             session = _session_from_request(self.headers, self.path, body)
+            if assigned_to_user_id is not None and assigned_to_user_id not in _member_ids(session["apartment"]):
+                self._send_json({"error": "invalid assigned_to_user_id"}, status=400)
+                return
             user_id = session["user_id"]
             display_name = (body.get("user") or session["display_name"]).strip() or "You"
             add_item(
@@ -660,8 +760,9 @@ class DomusHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
             session = _session_from_request(self.headers, self.path, body)
+            owned = _todo_in_household(todo_id, session["apartment"])
             todo = db.get_open_todo(SETTINGS.database_path, todo_id)
-            if todo is None or todo.category != "shopping":
+            if owned is None or todo is None or todo.category != "shopping":
                 self._send_json({"error": "shopping item not found"}, status=404)
                 return
             if body.get("quantity") is not None:
@@ -796,16 +897,13 @@ class DomusHandler(BaseHTTPRequestHandler):
 
         if path == "/api/profiles/register":
             body = self._read_json()
+            session = _session_from_request(self.headers, self.path, body)
             display_name = (body.get("display_name") or "").strip()
             mode = (body.get("mode") or "create").strip().lower()
             if not display_name:
                 self._send_json({"error": "display_name required"}, status=400)
                 return
-            try:
-                user_id = int(body["user_id"]) if body.get("user_id") is not None else _next_user_id()
-            except (TypeError, ValueError):
-                self._send_json({"error": "invalid user_id"}, status=400)
-                return
+            user_id = int(session["user_id"])
             db.upsert_user_profile(
                 SETTINGS.database_path,
                 user_id,
@@ -826,7 +924,7 @@ class DomusHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         {
                             "profile": _profile_dict(profile),
-                            "profiles": _profiles_payload(),
+                            "profiles": _profiles_payload(session["apartment"]),
                             "join": join_result,
                         }
                     )
@@ -847,7 +945,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "profile": _profile_dict(profile),
-                    "profiles": _profiles_payload(),
+                    "profiles": _profiles_payload(session["apartment"]),
                     "apartment": apt,
                 }
             )
@@ -874,7 +972,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
-            self._send_json({**payload, "profiles": _profiles_payload()})
+            self._send_json({**payload, "profiles": _profiles_payload(session["apartment"])})
             return
 
         if path == "/api/apartment/kick":
@@ -898,7 +996,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
-            self._send_json({**payload, "profiles": _profiles_payload()})
+            self._send_json({**payload, "profiles": _profiles_payload(session["apartment"])})
             return
 
         if path == "/api/apartment/leave":
@@ -909,7 +1007,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
-            self._send_json({"profiles": _profiles_payload(), "left": True})
+            self._send_json({"profiles": _profiles_payload(session["apartment"]), "left": True})
             return
 
         if path == "/api/apartment/regenerate-code":
@@ -1065,7 +1163,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "profile": _profile_dict(profile),
-                    "profiles": _profiles_payload(),
+                    "profiles": _profiles_payload(session["apartment"]),
                 }
             )
             return
@@ -1081,15 +1179,18 @@ class DomusHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"error": "chore_id required"}, status=400)
                 return
-            self._send_json(
-                mark_chore_done(
+            try:
+                payload = mark_chore_done(
                     SETTINGS.database_path,
                     session["apartment"],
                     chore_id,
                     done_by_user_id=session["user_id"],
                     done_by_name=session["display_name"],
                 )
-            )
+            except ValueError:
+                self._send_json({"error": "not found"}, status=404)
+                return
+            self._send_json(payload)
             return
 
         if path == "/api/cleaning-plan/add":
@@ -1144,7 +1245,8 @@ class DomusHandler(BaseHTTPRequestHandler):
                     assignee,
                 )
             except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=400)
+                status = 404 if "not found" in str(exc).lower() else 400
+                self._send_json({"error": "not found" if status == 404 else str(exc)}, status=status)
                 return
             self._send_json(payload)
             return
@@ -1157,6 +1259,9 @@ class DomusHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
             session = _session_from_request(self.headers, self.path, body)
+            if _todo_in_household(todo_id, session["apartment"]) is None:
+                self._send_json({"error": "not found"}, status=404)
+                return
             delete_item(SETTINGS.database_path, todo_id)
             self._send_json(_todos_api_response(session["apartment"]))
             return
@@ -1187,6 +1292,7 @@ class DomusHandler(BaseHTTPRequestHandler):
                 prep = int(prep) if prep not in (None, "") else None
             except (TypeError, ValueError):
                 prep = None
+            session = _session_from_request(self.headers, self.path, body)
             try:
                 add_recipe(
                     SETTINGS.database_path,
@@ -1195,13 +1301,14 @@ class DomusHandler(BaseHTTPRequestHandler):
                     ingredient_details=body.get("ingredients") or [],
                     tags=body.get("tags") or [],
                     notes=(body.get("notes") or None),
-                    author=(body.get("author") or None),
+                    author=(body.get("author") or session["display_name"]),
                     prep_time_min=prep,
+                    apartment=session["apartment"],
                 )
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
-            self._send_json(_recipes_response())
+            self._send_json(_recipes_response(session["apartment"]))
             return
 
         if path == "/api/recipes/update":
@@ -1210,6 +1317,10 @@ class DomusHandler(BaseHTTPRequestHandler):
                 food_id = int(body.get("id"))
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
+                return
+            session = _session_from_request(self.headers, self.path, body)
+            if _recipe_mutable(food_id, session["apartment"]) is None:
+                self._send_json({"error": "recipe not found"}, status=404)
                 return
             prep = body.get("prep_time_min")
             try:
@@ -1232,7 +1343,7 @@ class DomusHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
-            self._send_json(_recipes_response())
+            self._send_json(_recipes_response(session["apartment"]))
             return
 
         if path == "/api/recipes/delete":
@@ -1242,11 +1353,15 @@ class DomusHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
+            session = _session_from_request(self.headers, self.path, body)
+            if _recipe_mutable(food_id, session["apartment"]) is None:
+                self._send_json({"error": "recipe not found"}, status=404)
+                return
             deleted = delete_recipe(SETTINGS.database_path, food_id)
             if deleted is None:
                 self._send_json({"error": "recipe not found"}, status=404)
                 return
-            self._send_json({"deleted": deleted, **_recipes_response()})
+            self._send_json({"deleted": deleted, **_recipes_response(session["apartment"])})
             return
 
         if path == "/api/kitchen-notes/create":
@@ -1274,6 +1389,10 @@ class DomusHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
+            existing = get_kitchen_note(SETTINGS.database_path, note_id)
+            if existing is None or not _same_label(existing.apartment, session["apartment"]):
+                self._send_json({"error": "note not found"}, status=404)
+                return
             updated = update_kitchen_note(
                 SETTINGS.database_path,
                 note_id,
@@ -1293,6 +1412,10 @@ class DomusHandler(BaseHTTPRequestHandler):
                 note_id = int(body.get("id"))
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
+                return
+            existing = get_kitchen_note(SETTINGS.database_path, note_id)
+            if existing is None or not _same_label(existing.apartment, session["apartment"]):
+                self._send_json({"error": "note not found"}, status=404)
                 return
             if not delete_kitchen_note(SETTINGS.database_path, note_id):
                 self._send_json({"error": "note not found"}, status=404)
@@ -1365,6 +1488,14 @@ class DomusHandler(BaseHTTPRequestHandler):
                 item_id = int(body.get("id"))
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
+                return
+            with db.connect(SETTINGS.database_path) as conn:
+                med = conn.execute(
+                    "SELECT apartment FROM bath_medicine WHERE id = ?",
+                    (item_id,),
+                ).fetchone()
+            if med is None or not _same_label(med["apartment"], session["apartment"]):
+                self._send_json({"error": "not found"}, status=404)
                 return
             if not delete_medicine(SETTINGS.database_path, item_id):
                 self._send_json({"error": "not found"}, status=404)
@@ -1480,17 +1611,22 @@ class DomusHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
-            removed = db.remove_reminder_by_id(SETTINGS.database_path, reminder_id)
+            session = _session_from_request(self.headers, self.path, body)
+            removed = db.remove_reminder_by_id(
+                SETTINGS.database_path,
+                reminder_id,
+                apartment=session["apartment"],
+            )
             if removed is None:
                 self._send_json({"error": "reminder not found"}, status=404)
                 return
-            session = _session_from_request(self.headers, self.path, body)
             self._send_json(
                 {
                     "removed": removed.text,
                     **reminders_payload(
                         SETTINGS.database_path,
                         chat_id=session["chat_id"],
+                        apartment=session["apartment"],
                     ),
                 }
             )
@@ -1503,17 +1639,22 @@ class DomusHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._send_json({"error": "invalid id"}, status=400)
                 return
-            cancelled = db.cancel_one_shot_by_id(SETTINGS.database_path, timer_id)
+            session = _session_from_request(self.headers, self.path, body)
+            cancelled = db.cancel_one_shot_by_id(
+                SETTINGS.database_path,
+                timer_id,
+                chat_id=session["chat_id"],
+            )
             if cancelled is None:
                 self._send_json({"error": "timer not found"}, status=404)
                 return
-            session = _session_from_request(self.headers, self.path, body)
             self._send_json(
                 {
                     "cancelled": cancelled.text,
                     **reminders_payload(
                         SETTINGS.database_path,
                         chat_id=session["chat_id"],
+                        apartment=session["apartment"],
                     ),
                 }
             )

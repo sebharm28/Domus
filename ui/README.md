@@ -50,9 +50,9 @@ Try in the Chat composer:
 
 ### Household auth (v2)
 
-- Entity switcher in header (create / join / log in)
-- Default seed (empty DB): **Sebastian** @ **Karl-Marx-Allee 5**, password **`test1234`**
+- Entity switcher in header (create / join / log in). A session token is required for every other API call.
 - Invite links, OTP, export/import — see `docs/domus_notes.txt`
+- Set `DOMUS_DEV_SEED=1` only if you want the local sample household created on an empty database.
 
 ### Configuration
 

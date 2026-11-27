@@ -12,10 +12,15 @@ from domus.recurrence import format_recurrence
 from domus.reminders import _format_fire_at, _minutes_until
 
 
-def reminders_payload(db_path: Path, *, chat_id: int | None = None) -> dict:
+def reminders_payload(
+    db_path: Path,
+    *,
+    chat_id: int | None = None,
+    apartment: str | None = None,
+) -> dict:
     today = date.today()
     recurring = []
-    for reminder in db.list_reminders(db_path):
+    for reminder in db.list_reminders(db_path, apartment=apartment):
         next_due = date.fromisoformat(reminder.next_due)
         recurring.append(
             {
