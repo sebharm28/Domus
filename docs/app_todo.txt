@@ -7,7 +7,7 @@ close something. Keep this file plain text so it's easy to edit from anywhere.
 Companion docs: docs/features.txt (catalog), docs/domus_notes.txt (backlog detail),
 docs/mobile_app_discussion.txt (Pi / PWA / native strategy).
 
-Last updated: 2026-09-06
+Last updated: 2026-09-07
 
 
 DONE
@@ -33,7 +33,8 @@ DONE
     clickable detail popup, and a "New recipe" form (cards kept as-is)
 [x] NLP polish — German Phase A, assignee phrasing, recurring ack, golden tests # 2026-08-30
     (tests/test_nlp_polish.py)
-[x] Six-tab nav: Home · Shopping · Tasks · Kitchen · Bath · Household         # 2026-08-30
+[x] Seven-tab nav: Home · Chat · Shopping · Tasks · Kitchen · Bath · Household # 2026-09-07
+[x] Six-tab nav: Home · Shopping · Tasks · Kitchen · Bath · Household         # 2026-08-30 (Chat added 2026-09-07)
 [x] Recipes reached via Kitchen hub (not a top-level tab)                       # 2026-08-30
 [x] Kitchen hub — recipe book link + egg timer (6 / 7 / 10 min)                 # 2026-08-30
 [x] Bath hub — shower timer (5 / 10 / 15 min) + toothbrush timer (2 min)      # 2026-08-30
@@ -41,6 +42,8 @@ DONE
 [x] Reminders in UI — recurring + pending timers; remove / cancel from screen   # 2026-08-30
 [x] Chat history — conversation_turns in SQLite, GET /api/chat/history          # 2026-08-30
 [x] NLP wired to UI — POST /api/message → handle_user_message → SQLite          # 2026-08-30
+[x] Native chat — OpenRouter `{reply, intents}`; gold set 30 action / 20 chat   # 2026-09-07
+[x] Chat tab — Domus composer moved off Home; member-to-member chat later       # 2026-09-07
 [x] Profile picker — first launch, localStorage, profile chip in header         # 2026-08-30
 [x] Theme default = system; cycle System → Light → Dark                         # 2026-08-30
 [x] Apartment scoping — one chat_id per apartment; todos filtered by apartment  # 2026-08-30
@@ -58,7 +61,8 @@ IN PROGRESS — UI DEEP DIVE (Aug 2026)
 [~] Overall UI polish and information architecture (hub model, navigation, copy)
 [x] Kitchen hub — recipe book, unit converter, sticky notes, egg timer, meal planner   # 2026-08-30
 [x] Bath hub — shower/toothbrush timers + cleaning, towels, medicine sub-apps            # 2026-08-30
-[x] Home tab — briefing card, quick-action chips, empty state, apartment in header       # 2026-08-30
+[x] Home tab — briefing card, Open Chat shortcut, apartment in header            # 2026-09-07
+[x] Chat tab — composer, history, quick-action chips (member chat later)         # 2026-09-07
 [x] Profile / apartment UX — household v2 (entity switcher, invite, OTP login)           # 2026-09-06
 
 
@@ -67,9 +71,12 @@ NEXT / SHORT TERM — BY SCREEN
 
 Home
 [x] Daily briefing card on Home (pull from core briefing, not only chat)        # 2026-08-30
-[x] Quick-action chips below composer (add milk, what's on today?, plan dinner)  # 2026-08-30
-[x] Empty-state copy when apartment chat has no history yet                      # 2026-08-30
+[x] Open Chat shortcut on Home                                                  # 2026-09-07
 [x] Show apartment name subtly in Home header or profile chip                    # 2026-08-30
+
+Chat
+[x] Domus composer + history + empty state + quick-action chips                 # 2026-09-07
+[ ] Chat with other members of the same household
 
 Shopping
 [x] Quantity +/- on tiles (not only via chat or re-add)                                  # 2026-08-30
@@ -188,4 +195,4 @@ NOTES
 - Run the UI:     PYTHONPATH=src python ui/server.py  →  http://127.0.0.1:8765
 - UI database:    data/domus_ui.db  (DOMUS_UI_DB env var)
 - OpenRouter:     OPENROUTER_API_KEY in repo-root .env — restart server after changes
-- NLP in UI:      Home tab → POST /api/message; check Household → Settings for LLM status
+- NLP in UI:      Chat tab → POST /api/message (rules + `{reply, intents}`); Household → Settings for LLM status

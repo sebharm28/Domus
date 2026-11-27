@@ -1,6 +1,6 @@
 DOMUS — FEATURE CATALOG
 =======================
-Last updated: 2026-09-06
+Last updated: 2026-09-07
 
 Plain-text overview of everything Domus can do today, plus what is planned.
 For backlog detail see docs/domus_notes.txt and docs/app_todo.txt.
@@ -14,8 +14,9 @@ Domus is a household assistant for shared living (two users, two apartments).
   Web UI        → primary product surface (ui/ over domus.core)
   SQLite        → single local brain (data/domus.db bot, data/domus_ui.db UI)
 
-Architecture: rules-first intent parsing, optional OpenRouter LLM fallback.
-Bring! sync is deprecated — own UI is the shopping/tasks surface.
+Architecture: rules-first intent parsing, then OpenRouter `{reply, intents}` for
+native chat plus structured actions the program executes. Bring! sync is
+deprecated — own UI is the shopping/tasks surface.
 
 
 ================================================================================
@@ -149,10 +150,17 @@ Wake word
 Rules-first routing
   - Built-in regex/rules handle known intents (add to list, suggest meal, …)
   - OpenRouter only when rules return unknown (if OPENROUTER_API_KEY in .env)
+  - LLM contract: JSON {"reply": string, "intents": [...]} — program executes
+    validated intents (max 8); handler text confirms mutations; reply is used
+    for chat-only (and appended when mixed with an action)
+  - Chat-only: empty intents + reply (jokes, tips, small talk) — no DB writes
+  - Household snapshot (open shopping/tasks, today's meal) injected into prompt
   - Default model: meta-llama/llama-3.2-3b-instruct
-  - UI: Home tab composer → POST /api/message → same brain as Telegram bot
+  - UI: Chat tab composer → POST /api/message → same brain as Telegram bot
   - Household → Settings shows OpenRouter on/off + model name (read-only)
   - Restart ui/server.py after editing .env
+  - Gold set: tests/test_nlp_gold.py (30 action phrases, 20 chat-only phrases)
+  - Contract tests: tests/test_chat_contract.py
 
 Private mode
   - /private prefix or reply-to-bot → rules-only, no OpenRouter that turn
@@ -191,8 +199,9 @@ Lifecycle messages (Telegram)
 WEB UI (ui/web)
 ================================================================================
 
-Navigation (6 tabs)
-  - Home — chat composer + message history, daily briefing card, quick-action chips
+Navigation (7 tabs)
+  - Home — daily briefing card, summary stats, Open Chat shortcut
+  - Chat — Domus composer + history + quick-action chips (household member chat later)
   - Shopping — Bring!-style tiles, quantity +/-, checked-off undo, apartment tags
   - Tasks — categorized tasks, due-date picker, assignee picker, category filters
   - Kitchen — recipe book, unit converter, shared sticky notes, egg timer (soft 5 / 6 / 7 / 10 min + custom), meal planner
@@ -230,7 +239,7 @@ API (ui/server.py — stdlib HTTP + python-dotenv via domus.config)
   - GET  /api/profiles, /api/recipes, /api/stats, /api/meal-plan, /api/kitchen-notes
   - GET  /api/bath/cleaning|towels|medicine, /api/apartment, /api/cleaning-plan
   - GET  /api/household/export?anonymize=0|1, /api/auth/invite?token=
-  - POST /api/message — natural language (rules + OpenRouter fallback)
+  - POST /api/message — natural language (rules + OpenRouter `{reply, intents}`)
   - POST /api/auth/create-household, /api/auth/join, /api/auth/login, /api/auth/entities
   - POST /api/household/import, generate-otp, set-password, regenerate-invite
   - POST /api/household/transfer-admin, rename-member
@@ -314,9 +323,12 @@ Platform
   [ ] Database backup on schedule → data/backups/
 
 NLP & language
+  [x] Native chat contract — OpenRouter `{reply, intents}`; program executes actions  # 2026-09-07
+  [x] Chat tab — Domus chat (household member DMs later)                              # 2026-09-07
   [ ] German Phase B — German replies (i18n layer)
   [ ] OpenRouter JSON repair (second LLM call — TBD)
   [ ] Voice message transcription (deferred)
+  [ ] Chat with other household members in the Chat tab
 
 Ops
   [ ] Move off Telegram once native apps are ready (keep bot as adapter)

@@ -12,7 +12,7 @@ from domus.config import Settings
 from domus.dates import parse_category_hint, parse_due_date, extract_due_date_from_message, parse_apartment_hint, parse_assignee_hint
 from domus.german import normalize_german_input
 from domus.redaction import redact_for_llm
-from domus.memory import build_openrouter_context
+from domus.memory import build_household_snapshot, build_openrouter_context
 from domus.natural_language import try_parse_natural_add
 from domus.meals import _extract_missing_meal_query, normalize_plan_meal_name, parse_add_recipe_phrase
 from domus.recurrence import parse_reminder_phrase
@@ -57,6 +57,10 @@ IntentName = Literal[
     "thanks",
     "unknown",
 ]
+
+MAX_INTENTS = 8
+MAX_CHAT_REPLY = 2000
+SOCIAL_INTENT_NAMES = frozenset({"greeting", "thanks", "unknown"})
 
 VALID_INTENTS = {
     "add_todo",
@@ -108,60 +112,54 @@ class Intent:
     delay_minutes: int | None = None
 
 
-SYSTEM_PROMPT = """You parse household assistant commands for a Telegram bot.
-Users write in casual, messy natural language — typos and unclear phrasing are normal.
-Return ONLY valid JSON with this shape:
-{"intents":[{"intent":"add_todo|complete_todo|remove_todo|update_todo|list_todos|export_list|clear_shopping_list|clear_todos|suggest_meal|log_meal|plan_meal|plan_week|show_meal_plan|missing_ingredients|add_recipe|add_recurring_reminder|list_reminders|remove_reminder|daily_briefing|help|greeting|thanks|unknown","item":string|null,"new_item":string|null,"due_date":"YYYY-MM-DD"|null,"category":"shopping|household|admin|maintenance|personal|general|breakfast|lunch|dinner|snack"|null,"recurrence":"daily|weekly:monday|monthly:1"|null}, ...]}
+@dataclass(frozen=True)
+class ParsedMessage:
+    """LLM or rules output: structured actions plus an optional chat sentence."""
 
-Rules:
-- Interpret intent generously from context; do not require exact command wording.
-- Return one or more intents if the user asks for multiple things in one message.
-- add_todo: add a task or shopping item; extract due_date and category when mentioned
-- complete_todo: mark an item as done or bought
-- remove_todo: remove an item from the list without marking done
+    intents: list[Intent]
+    chat_reply: str | None = None
+
+
+SYSTEM_PROMPT = """You are Domus, a household assistant. You may chat naturally.
+The program — not you — writes to the database. You only extract structured intents
+when the user wants something Domus can do (lists, tasks, meals, reminders, profile).
+
+Return ONLY valid JSON:
+{"reply": string, "intents":[{"intent":"add_todo|complete_todo|remove_todo|update_todo|list_todos|export_list|clear_shopping_list|clear_todos|suggest_meal|log_meal|plan_meal|plan_week|show_meal_plan|missing_ingredients|add_recipe|add_recurring_reminder|add_relative_reminder|list_reminders|remove_reminder|ack_recurring_reminder|daily_briefing|update_profile|show_profile|log_preference|log_dispreference|who_did_what|cancel_timer|undo|snooze_reminder|help","item":string|null,"new_item":string|null,"due_date":"YYYY-MM-DD"|null,"category":"shopping|household|admin|maintenance|personal|general|breakfast|lunch|dinner|snack"|null,"recurrence":"daily|weekly:monday|monthly:1"|null,"delay_minutes":number|null}, ...]}
+
+Reply rules:
+- reply is what you would say as a helpful roommate. Keep it concise.
+- Do NOT claim you already added, removed, planned, or saved anything. The program confirms mutations.
+- If the user only wants conversation (jokes, cooking tips, small talk, general questions), set intents to [] and put the answer in reply.
+- If they also want an action ("add milk, and what's a good pasta sauce?"), fill intents for the action AND use reply only for the extra chat (the sauce tip), not for "I've added milk".
+- Never emit greeting, thanks, or unknown as intents. Bare hello/thanks can be reply-only with empty intents.
+- At most 8 intents. Split "eggs and bread" into two add_todo intents.
+
+Action intents (fill these whenever the user wants Domus to do them):
+- add_todo: add a task or shopping item; short item label; category shopping for groceries
+- complete_todo: mark done or bought
+- remove_todo: remove without marking done
 - update_todo: fix due date, rename, or recategorize a recent task
-- update_profile: save user preferences (diet, apartment, allergies, dislikes)
-- log_preference: user says they like or love a food (e.g. "I really like currywurst")
-- show_profile: show saved preferences for the speaker
-- list_todos: show open items
-- export_list: export the list as plain text or CSV (item field "csv" for CSV format)
-- clear_shopping_list: wipe all open shopping items
-- clear_todos: wipe all open tasks (not just shopping)
-- suggest_meal: user asks what to eat, meal ideas, dinner/breakfast suggestions
-- log_meal: user says what they ate (e.g. "I had pasta for dinner")
-- plan_meal: user decides to cook something (e.g. "let's make curry with rice tonight") — add missing ingredients to shopping list
-- plan_week: user wants a dinner plan for the rest of the week with shopping list updates
-- show_meal_plan: user asks to see the current weekly meal plan
-- missing_ingredients: user asks what's still needed for a meal (read-only, no list changes)
-- add_recipe: user saves a custom recipe with ingredients (e.g. "add meal grilled cheese: bread, cheese, butter"); item=recipe name, new_item=comma-separated ingredients, category=meal type when mentioned
-- add_recurring_reminder: repeating household reminders (weekly trash, monthly rent)
-- list_reminders: show recurring reminders and pending one-shot timers
-- snooze_reminder: push a due task or timer to a later time
-- remove_reminder: delete a recurring reminder
-- daily_briefing: user asks for today's overview (tasks due, shopping, meal idea)
-- help, greeting, thanks: social intents
-- unknown: only if truly impossible to map
-- Categories: shopping (groceries), household (cleaning/trash), admin (rent/bills), maintenance, personal (work/errands), general
-- Infer due dates from phrases like "until tomorrow", "by friday", "due next week"
-- Item text should be a short task label, not the full original sentence
-- For add_todo with quotes, item is only the quoted text
+- update_profile / show_profile / log_preference / log_dispreference
+- list_todos / export_list / clear_shopping_list / clear_todos
+- suggest_meal / log_meal / plan_meal / plan_week / show_meal_plan / missing_ingredients / add_recipe
+- add_recurring_reminder / add_relative_reminder / list_reminders / remove_reminder / snooze_reminder / cancel_timer / undo
+- daily_briefing / help / who_did_what
+- Categories: shopping (groceries), household (cleaning/trash), admin (rent/bills), maintenance, personal, general
+- Infer due dates from "until tomorrow", "by friday"; item text is a short label, not the full sentence
 
-Natural language examples:
-"hello" -> {"intents":[{"intent":"greeting","item":null,"due_date":null,"category":null,"recurrence":null}]}
-"Hi Domus!" -> {"intents":[{"intent":"greeting","item":null,"due_date":null,"category":null,"recurrence":null}]}
-"thanks Domus" -> {"intents":[{"intent":"thanks","item":null,"due_date":null,"category":null,"recurrence":null}]}
-"add milk" -> {"intents":[{"intent":"add_todo","item":"milk","due_date":null,"category":"shopping","recurrence":null}]}
-"add pay rent by friday category admin" -> {"intents":[{"intent":"add_todo","item":"pay rent","due_date":"YYYY-MM-DD","category":"admin","recurrence":null}]}
-"I said the task is for tomorrow" -> {"intents":[{"intent":"update_todo","item":null,"due_date":"YYYY-MM-DD","category":null,"recurrence":null}]}
-"I have a todo untill tomorrow where I have to do a power bi report for work" -> {"intents":[{"intent":"add_todo","item":"power bi report","due_date":"YYYY-MM-DD","category":"personal"}]}
-"what should I eat for dinner?" -> {"intents":[{"intent":"suggest_meal","item":"dinner","due_date":null,"category":null}]}
-"let's make curry with rice tonight" -> {"intents":[{"intent":"plan_meal","item":"curry with rice","due_date":null,"category":null,"recurrence":null}]}
-"plan meals for this week" -> {"intents":[{"intent":"plan_week","item":null,"due_date":null,"category":null,"recurrence":null}]}
-"what's missing for dinner?" -> {"intents":[{"intent":"missing_ingredients","item":"dinner","due_date":null,"category":null,"recurrence":null}]}
-"add meal grilled cheese: bread, cheese, butter" -> {"intents":[{"intent":"add_recipe","item":"grilled cheese","new_item":"bread, cheese, butter","due_date":null,"category":"dinner","recurrence":null}]}
-"remind us every Tuesday to take out the trash" -> {"intents":[{"intent":"add_recurring_reminder","item":"take out the trash","due_date":null,"category":null,"recurrence":"weekly:tuesday"}]}
-"what's on today?" -> {"intents":[{"intent":"daily_briefing","item":null,"due_date":null,"category":null,"recurrence":null}]}
-"could you show me the shopping list" -> {"intents":[{"intent":"list_todos","item":null,"due_date":null,"category":null}]}
+Examples:
+"hello" -> {"reply":"Hi! What can I help with?","intents":[]}
+"what's a good pasta sauce?" -> {"reply":"A simple tomato sauce with garlic and basil works well. Want me to add ingredients to the list?","intents":[]}
+"add milk" -> {"reply":"","intents":[{"intent":"add_todo","item":"milk","due_date":null,"category":"shopping"}]}
+"add milk, also what's a good pasta sauce?" -> {"reply":"A simple tomato-garlic sauce is a solid default.","intents":[{"intent":"add_todo","item":"milk","due_date":null,"category":"shopping"}]}
+"add pay rent by friday category admin" -> {"reply":"","intents":[{"intent":"add_todo","item":"pay rent","due_date":"YYYY-MM-DD","category":"admin"}]}
+"what should I eat for dinner?" -> {"reply":"","intents":[{"intent":"suggest_meal","item":"dinner","due_date":null,"category":null}]}
+"let's make curry with rice tonight" -> {"reply":"","intents":[{"intent":"plan_meal","item":"curry with rice"}]}
+"plan meals for this week" -> {"reply":"","intents":[{"intent":"plan_week"}]}
+"what's missing for dinner?" -> {"reply":"","intents":[{"intent":"missing_ingredients","item":"dinner"}]}
+"what's on today?" -> {"reply":"","intents":[{"intent":"daily_briefing"}]}
+"could you show me the shopping list" -> {"reply":"","intents":[{"intent":"list_todos","category":"shopping"}]}
 """
 
 
@@ -293,7 +291,10 @@ def _parse_profile_intents(text: str) -> list[Intent] | None:
             )
         ]
 
-    dislike_match = re.search(r"\bi(?:'| do)? not like\s+(.+)$", normalized)
+    dislike_match = re.search(
+        r"\bi(?:'| am)?\s*(?:do not|don't|dont|not) like\s+(.+)$",
+        normalized,
+    )
     if dislike_match:
         return [
             Intent(
@@ -441,7 +442,34 @@ def _has_actionable_intent(intents: list[Intent]) -> bool:
     return bool(intents) and not all(intent.name == "unknown" for intent in intents)
 
 
-async def parse_intents(
+def _sanitize_chat_reply(text: object) -> str | None:
+    if not isinstance(text, str):
+        return None
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    return cleaned[:MAX_CHAT_REPLY]
+
+
+def _executable_intents(intents: list[Intent]) -> list[Intent]:
+    """Drop unknown / invalid rows and cap how many actions one message can fire."""
+    out: list[Intent] = []
+    for intent in intents:
+        if intent.name == "unknown" or intent.name not in VALID_INTENTS:
+            continue
+        if intent.name == "add_todo" and not intent.item:
+            continue
+        out.append(intent)
+        if len(out) >= MAX_INTENTS:
+            break
+    return out
+
+
+def has_work_intents(intents: list[Intent]) -> bool:
+    return any(intent.name not in SOCIAL_INTENT_NAMES for intent in intents)
+
+
+async def parse_message(
     text: str,
     settings: Settings,
     *,
@@ -449,16 +477,17 @@ async def parse_intents(
     db_path: Path | None = None,
     chat_id: int | None = None,
     user_id: int | None = None,
-) -> list[Intent]:
+) -> ParsedMessage:
+    """Rules-first parse; OpenRouter may add a chat reply and/or structured intents."""
     normalized_text = normalize_german_input(normalize_assistant_message(text))
-    rule_intents = _rules_resolve(normalized_text)
+    rule_intents = _executable_intents(_rules_resolve(normalized_text))
     if _has_actionable_intent(rule_intents):
         logger.info("Rules parsed %d intent(s) for %r", len(rule_intents), text)
-        return rule_intents
+        return ParsedMessage(intents=rule_intents)
 
     if private_mode:
         logger.info("Private mode: skipping OpenRouter for %r", text)
-        return rule_intents or [Intent(name="unknown")]
+        return ParsedMessage(intents=rule_intents or [Intent(name="unknown")])
 
     if settings.openrouter_api_key:
         try:
@@ -470,18 +499,51 @@ async def parse_intents(
                     chat_id=chat_id,
                     user_id=user_id,
                 )
-            intents = await _parse_with_openrouter(
+                snapshot = build_household_snapshot(
+                    db_path,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                )
+                if snapshot:
+                    memory_context = f"{memory_context}\n\n{snapshot}".strip()
+            parsed = await _parse_with_openrouter(
                 safe_text,
                 settings,
                 memory_context=memory_context,
             )
-            if intents and _has_actionable_intent(intents):
-                logger.info("OpenRouter parsed %d intent(s) for %r", len(intents), text)
-                return intents
+            work = _executable_intents(parsed.intents)
+            if work or parsed.chat_reply:
+                logger.info(
+                    "OpenRouter parsed %d intent(s)%s for %r",
+                    len(work),
+                    " + chat" if parsed.chat_reply else "",
+                    text,
+                )
+                return ParsedMessage(intents=work, chat_reply=parsed.chat_reply)
             logger.warning("OpenRouter returned unknown; using rules for %r", text)
         except Exception:
             logger.exception("OpenRouter intent parsing failed; using rules")
-    return rule_intents
+    return ParsedMessage(intents=rule_intents or [Intent(name="unknown")])
+
+
+async def parse_intents(
+    text: str,
+    settings: Settings,
+    *,
+    private_mode: bool = False,
+    db_path: Path | None = None,
+    chat_id: int | None = None,
+    user_id: int | None = None,
+) -> list[Intent]:
+    parsed = await parse_message(
+        text,
+        settings,
+        private_mode=private_mode,
+        db_path=db_path,
+        chat_id=chat_id,
+        user_id=user_id,
+    )
+    return parsed.intents or [Intent(name="unknown")]
 
 
 def _parse_json_content(content: str) -> dict | list:
@@ -543,7 +605,15 @@ def _intents_from_payload(parsed: dict | list) -> list[Intent]:
     if "intent" in parsed:
         return [_intent_from_dict(parsed)]
 
-    return [Intent(name="unknown")]
+    return []
+
+
+def _parsed_message_from_payload(parsed: dict | list) -> ParsedMessage:
+    intents = _executable_intents(_intents_from_payload(parsed))
+    chat_reply = None
+    if isinstance(parsed, dict):
+        chat_reply = _sanitize_chat_reply(parsed.get("reply"))
+    return ParsedMessage(intents=intents, chat_reply=chat_reply)
 
 
 async def _parse_with_openrouter(
@@ -551,7 +621,7 @@ async def _parse_with_openrouter(
     settings: Settings,
     *,
     memory_context: str = "",
-) -> list[Intent]:
+) -> ParsedMessage:
     from datetime import date
 
     today = date.today()
@@ -593,8 +663,7 @@ async def _parse_with_openrouter(
 
     content = data["choices"][0]["message"]["content"]
     parsed = _parse_json_content(content)
-    intents = _intents_from_payload(parsed)
-    return intents or [Intent(name="unknown")]
+    return _parsed_message_from_payload(parsed)
 
 
 def _split_items(raw: str) -> list[str]:
@@ -645,8 +714,8 @@ def _parse_meal_suggest_intents(normalized: str) -> list[Intent] | None:
     if re.search(
         r"(?:what should (?:we|i) (?:cook|make|eat)|"
         r"what (?:are we|should we) (?:cooking|making|having)(?: for)?|"
-        r"(?:make|give)(?: me)? a recommendation for|"
-        r"recommend(?:ation)?(?: for)?|"
+        r"(?:make|give)(?: me)? a recommendation for (?:dinner|lunch|breakfast|tonight|today|a meal)|"
+        r"recommend(?:ation)?s?(?: for)? (?:a )?(?:meal|dinner|lunch|breakfast|dish)|"
         r"what(?:'s| is) for (?:dinner|lunch|breakfast)(?: tomorrow)?|"
         r"meal ideas?(?: for)?|"
         r"what (?:can|should) we (?:have|eat)(?: for)?)",
@@ -681,9 +750,14 @@ def _parse_clause_intents(normalized: str) -> list[Intent]:
     short_add = re.match(r"^(?:add|get|buy)\s+(.+)$", normalized)
     if short_add:
         item = short_add.group(1).strip()
-        if item and not re.search(
-            r"\b(?:by|before|until|category|task|todo|remind|to the|on the|from the)\b",
-            item,
+        if (
+            item
+            and not re.search(
+                r"\b(?:by|before|until|category|task|todo|remind|to the|on the|from the)\b",
+                item,
+            )
+            and _parse_add_recipe_intents(normalized) is None
+            and extract_due_date_from_message(item) is None
         ):
             return [_build_add_intent(item, default_category="shopping")]
 

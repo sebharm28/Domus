@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#f7eef2" />
+    <meta
+      name="description"
+      content="Domus hält den gemeinsamen Haushalt an einem Ort. Privater Test, nicht öffentlich."
+    />
+    <title>Domus — Weniger Haushaltschaos</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236d2545'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-size='32' fill='white'%3E%E2%97%88%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css?v=2" />
+    <script>
+      (function () {
+        var pref = "system";
+        try {
+          var saved = localStorage.getItem("domus-theme");
+          if (saved === "light" || saved === "dark" || saved === "system") pref = saved;
+        } catch (e) {}
+        var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var resolved = pref === "dark" || (pref === "system" && dark) ? "dark" : "light";
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = pref;
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#inhalt">Zum Inhalt</a>
+    <div class="wrap">
+      <header class="site-header">
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          Domus
+        </a>
+        <div class="header-tools">
+          <div class="theme" role="group" aria-label="Darstellung">
+            <button type="button" data-theme-choice="light">Hell</button>
+            <button type="button" data-theme-choice="dark">Dunkel</button>
+            <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
+          </div>
+          <a class="login-link" href="login.html">Einloggen</a>
+        </div>
+      </header>
+
+      <main id="inhalt">
+        <section class="hero">
+          <h1>Weniger Haushaltschaos. Mehr gemeinsames Leben.</h1>
+          <p class="lede">
+            Domus hält den gemeinsamen Haushalt an einem Ort: Überblick, Einkaufsliste, Aufgaben
+            und Küche. Die Seite ist für einen kleinen, eingeladenen Kreis.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="erstellen.html">Haushalt erstellen</a>
+            <a class="button secondary" href="beitreten.html">Haushalt beitreten</a>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="ablauf">
+          <h2 id="ablauf">So funktioniert Domus</h2>
+          <p>
+            Jemand richtet den Haushalt ein. Andere kommen mit einem Einladungscode oder einem
+            persönlichen Einladungslink dazu. Danach nutzen alle dieselbe Oberfläche.
+          </p>
+          <ol class="steps">
+            <li>Haushalt anlegen oder einer Einladung folgen.</li>
+            <li>Einkauf und Aufgaben gemeinsam führen.</li>
+            <li>Im Chat nachfragen oder den Tag in der Übersicht sehen.</li>
+          </ol>
+          <ul class="shots">
+            <li>
+              <figure class="shot">
+                <div class="shot-frame">
+                  <img
+                    class="shot-light"
+                    src="assets/shots/home-light.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Domus Home mit Tagesüberblick: Einkauf, Aufgaben und eine Essensidee."
+                    loading="lazy"
+                  />
+                  <img
+                    class="shot-dark"
+                    src="assets/shots/home-dark.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Domus Home im dunklen Theme, mit Tagesüberblick."
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption>Home, der Tagesüberblick.</figcaption>
+              </figure>
+            </li>
+            <li>
+              <figure class="shot">
+                <div class="shot-frame">
+                  <img
+                    class="shot-light"
+                    src="assets/shots/shopping-light.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Einkaufsliste in Domus mit Hafermilch, Zitronen, Pasta und Olivenöl."
+                    loading="lazy"
+                  />
+                  <img
+                    class="shot-dark"
+                    src="assets/shots/shopping-dark.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Einkaufsliste in Domus im dunklen Theme."
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption>Einkaufsliste.</figcaption>
+              </figure>
+            </li>
+            <li>
+              <figure class="shot">
+                <div class="shot-frame">
+                  <img
+                    class="shot-light"
+                    src="assets/shots/tasks-light.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Aufgabenliste in Domus: Pflanzen gießen, Müll rausbringen, Handtücher wechseln."
+                    loading="lazy"
+                  />
+                  <img
+                    class="shot-dark"
+                    src="assets/shots/tasks-dark.jpg"
+                    width="960"
+                    height="1200"
+                    alt="Aufgabenliste in Domus im dunklen Theme."
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption>Aufgaben.</figcaption>
+              </figure>
+            </li>
+          </ul>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <p>Privater Test. Diese Seite wird nicht öffentlich indexiert.</p>
+      </footer>
+    </div>
+    <script src="theme.js"></script>
+  </body>
+</html>

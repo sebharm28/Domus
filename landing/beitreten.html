@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#f7eef2" />
+    <title>Haushalt beitreten — Domus</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236d2545'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-size='32' fill='white'%3E%E2%97%88%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css?v=2" />
+    <script>
+      (function () {
+        var pref = "system";
+        try {
+          var saved = localStorage.getItem("domus-theme");
+          if (saved === "light" || saved === "dark" || saved === "system") pref = saved;
+        } catch (e) {}
+        var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var resolved = pref === "dark" || (pref === "system" && dark) ? "dark" : "light";
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = pref;
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#inhalt">Zum Inhalt</a>
+    <div class="wrap">
+      <header class="site-header">
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          Domus
+        </a>
+        <div class="header-tools">
+          <div class="theme" role="group" aria-label="Darstellung">
+            <button type="button" data-theme-choice="light">Hell</button>
+            <button type="button" data-theme-choice="dark">Dunkel</button>
+            <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
+          </div>
+          <a class="login-link" href="login.html">Einloggen</a>
+        </div>
+      </header>
+
+      <main class="panel" id="inhalt">
+        <h1>Haushalt beitreten</h1>
+        <p class="lede">
+          Mit Einladungscode oder persönlichem Einladungslink. Beides soll später dieselbe
+          Prüfung verwenden. Ein Code allein reicht hier noch nicht für einen Zugang.
+        </p>
+        <form data-access-form novalidate>
+          <label class="field" data-field>
+            <span>Einladungscode</span>
+            <input type="text" name="code" autocomplete="off" required />
+            <p class="field-error"></p>
+          </label>
+          <button class="button primary" type="submit">Code prüfen</button>
+          <p class="status" data-status role="status"></p>
+        </form>
+        <div class="form-links">
+          <a href="login.html">Einloggen</a>
+          <a href="erstellen.html">Haushalt erstellen</a>
+        </div>
+      </main>
+    </div>
+    <script src="theme.js"></script>
+  </body>
+</html>

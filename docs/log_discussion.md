@@ -119,4 +119,21 @@ Raw logs stay local and are gitignored — only summaries and lessons go here.
 
 ---
 
+## 2026-09-07 — Native chat contract + Chat tab
+
+**NLP**
+- OpenRouter JSON is now `{"reply": string, "intents": [...]}`.
+- Rules still win on confident commands. LLM chat-only (empty intents + reply) is shown as-is.
+- Mutations always run through `handle_intents`; handler text confirms adds/removes.
+- Household snapshot (open shopping/tasks, today's meal) is injected into the prompt.
+- Gold set: 30 action phrases + 20 chat-only phrases in `tests/test_nlp_gold.py`.
+- Tightened `recommend` meal rules so "recommend a podcast" is no longer `suggest_meal`.
+
+**UI**
+- Seven-tab nav: Home · Chat · Shopping · Tasks · Kitchen · Bath · Household.
+- Domus composer lives on **Chat**. Home is briefing + stats + Open Chat.
+- Household member-to-member chat is planned on the same Chat tab (not built yet).
+
+---
+
 *Add a new dated section when we review the next log.*

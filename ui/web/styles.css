@@ -704,9 +704,8 @@ body {
 
 /* ---------- HOME ---------- */
 #view-home {
-  overflow: hidden;
+  overflow-y: auto;
   min-height: 0;
-  /* Reserve space for the floating tab bar below the chat composer */
   padding-bottom: var(--tabbar-clearance);
 }
 
@@ -714,7 +713,54 @@ body {
   flex-shrink: 0;
 }
 
-#view-home .chat {
+.home-chat-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.home-chat-cta:hover {
+  border-color: var(--accent);
+}
+
+.home-chat-cta-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.home-chat-cta-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.home-chat-cta-hint {
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.4;
+}
+
+#view-chat {
+  overflow: hidden;
+  min-height: 0;
+  padding-bottom: var(--tabbar-clearance);
+}
+
+#view-chat .chat {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -2964,9 +3010,9 @@ button.kitchen-app {
   left: 50%;
   bottom: calc(var(--tabbar-offset) + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  width: min(680px, calc(100% - 32px));
+  width: min(740px, calc(100% - 20px));
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 4px;
   padding: 8px;
   border-radius: 22px;
@@ -3058,11 +3104,11 @@ button.kitchen-app {
     padding: 6px 10px;
   }
   .tab {
-    font-size: 9px;
-    padding: 8px 2px;
+    font-size: 8px;
+    padding: 8px 1px;
   }
   .tab svg {
-    width: 21px;
-    height: 21px;
+    width: 20px;
+    height: 20px;
   }
 }

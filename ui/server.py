@@ -137,6 +137,8 @@ from domus.memory import set_file_log  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 DEFAULT_DB = REPO_ROOT / "data" / "domus_ui.db"
+DB_PATH = Path(os.getenv("DOMUS_UI_DB", os.getenv("DATABASE_PATH", str(DEFAULT_DB))))
+SETTINGS = build_settings(database_path=DB_PATH)
 
 USER_ID = 1
 

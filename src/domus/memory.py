@@ -129,3 +129,59 @@ def build_openrouter_context(
     if not lines:
         return ""
     return "Household memory (local only):\n" + "\n".join(lines)
+
+
+def build_household_snapshot(
+    db_path: Path,
+    *,
+    chat_id: int | None = None,
+    user_id: int | None = None,
+    shopping_limit: int = 10,
+    task_limit: int = 10,
+) -> str:
+    """Compact open-list snapshot so the LLM can fill slots without guessing."""
+    from datetime import date as date_cls
+
+    from domus.food_db import get_meal_plan_for_day
+
+    _ = chat_id  # reserved for future member-chat threading
+    lines: list[str] = []
+    apartment: str | None = None
+    if user_id is not None:
+        profile = db.get_user_profile(db_path, user_id)
+        if profile and profile.apartment:
+            apartment = profile.apartment
+
+    shopping = db.list_open_todos(db_path, category="shopping")[:shopping_limit]
+    if shopping:
+        labels = []
+        for todo in shopping:
+            qty = f"{todo.quantity}× " if getattr(todo, "quantity", 1) and todo.quantity > 1 else ""
+            labels.append(f"{qty}{todo.text}")
+        lines.append("Open shopping: " + "; ".join(labels))
+    else:
+        lines.append("Open shopping: (empty)")
+
+    tasks = [
+        todo
+        for todo in db.list_open_todos(db_path, apartment=apartment)
+        if todo.category != "shopping"
+    ][:task_limit]
+    if tasks:
+        labels = []
+        for todo in tasks:
+            due = f" due {todo.due_date}" if todo.due_date else ""
+            labels.append(f"{todo.text} [{todo.category}]{due}")
+        lines.append("Open tasks: " + "; ".join(labels))
+    else:
+        lines.append("Open tasks: (empty)")
+
+    today = date_cls.today().isoformat()
+    try:
+        meal = get_meal_plan_for_day(db_path, today, apartment=apartment)
+    except Exception:
+        meal = None
+    if meal and getattr(meal, "dish", None):
+        lines.append(f"Today's planned meal: {meal.dish}")
+
+    return "Household snapshot (authoritative, local):\n" + "\n".join(lines)

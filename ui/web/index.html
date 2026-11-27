@@ -37,15 +37,24 @@
               <p class="briefing-placeholder muted">Loading today…</p>
             </article>
             <div class="summary" id="summary"></div>
+            <button type="button" class="home-chat-cta" id="home-chat-cta">
+              <span class="home-chat-cta-kicker">Domus</span>
+              <span class="home-chat-cta-title">Open Chat</span>
+              <span class="home-chat-cta-hint">Ask Domus anything, add to the list, or talk with household members (coming soon).</span>
+            </button>
           </div>
+        </section>
+
+        <!-- CHAT / Domus + (later) household members -->
+        <section class="view" id="view-chat" data-title="Chat">
           <div class="chat">
             <div class="chat-body">
               <div class="messages" id="messages"></div>
               <div class="chat-empty" id="chat-empty" hidden>
                 <p class="chat-empty-icon" aria-hidden="true">💬</p>
-                <p class="chat-empty-title">Your apartment chat is empty</p>
+                <p class="chat-empty-title">Chat with Domus</p>
                 <p class="chat-empty-hint" id="chat-empty-hint">
-                  Say hi, add something to your list, or tap a quick action above.
+                  Say hi, add something to your list, or tap a quick action. Household member chat comes later.
                 </p>
               </div>
             </div>
@@ -463,6 +472,12 @@
             <path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" /><path d="M9.5 21v-6h5v6" />
           </svg>
           <span>Home</span>
+        </button>
+        <button class="tab" data-view="chat" aria-label="Chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Chat</span>
         </button>
         <button class="tab" data-view="shopping" aria-label="Shopping list">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">

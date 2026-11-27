@@ -21,7 +21,7 @@ native wrapper) over the shared `domus.core` brain.
 - `src/domus/core.py` — `handle_user_message`, `build_settings`, storage init
 - `src/domus/household_auth.py` — household accounts, sessions, export/import
 - `ui/server.py` — stdlib HTTP bridge; loads `.env` from repo root via `domus.config`
-- `ui/web/` — six-tab PWA-style client (Home, Shopping, Tasks, Kitchen, Bath, Household)
+- `ui/web/` — seven-tab PWA-style client (Home, Chat, Shopping, Tasks, Kitchen, Bath, Household)
 
 ## Run it
 
@@ -33,16 +33,16 @@ PYTHONPATH=src python ui/server.py           # http://127.0.0.1:8765
 PYTHONPATH=src python ui/server.py --port 9000
 ```
 
-### Natural language (Home tab)
+### Natural language (Chat tab)
 
 Chat messages go to `POST /api/message` → `handle_user_message` → SQLite.
 
 - **Rules first** — "add milk", "what's on the list?", "what should we cook?" work without LLM
-- **OpenRouter fallback** — when rules don't match, if `OPENROUTER_API_KEY` is set in `.env`
+- **OpenRouter** — when rules don't match, if `OPENROUTER_API_KEY` is set: JSON `{reply, intents}`. The program executes intents; `reply` is shown for general chat
 - **Check status** — Household → Settings shows "OpenRouter: On/Off" and model name
 - **Restart** `ui/server.py` after editing `.env`
 
-Try in the Home composer:
+Try in the Chat composer:
 
 - `add milk and eggs to the list`
 - `what's on today?`

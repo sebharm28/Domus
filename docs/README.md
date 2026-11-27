@@ -24,5 +24,5 @@ PYTHONPATH=src python ui/server.py   →  http://127.0.0.1:8765
 
 Default seed household (empty DB): **Sebastian** @ **Karl-Marx-Allee 5**, password **`test1234`**.
 
-Natural language: Home tab chat → `POST /api/message` → rules engine + optional OpenRouter.
+Natural language: Chat tab → `POST /api/message` → rules first, then OpenRouter `{reply, intents}` when rules miss.
 Check **Household → Settings** for OpenRouter status (`openrouter_configured: true/false`).

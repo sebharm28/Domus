@@ -6,8 +6,10 @@ Project notes, feature documentation, and planning discussions for Domus.
 
 Domus is a Telegram household assistant for a shared group chat (two users,
 two apartments). Messages must start with the wake word "Domus" so the bot
-knows when to respond. The bot uses OpenRouter for natural-language intent
-parsing when an API key is set, and falls back to built-in rules otherwise.
+knows when to respond. The bot uses OpenRouter for native chat plus structured intent
+extraction when an API key is set, and falls back to built-in rules otherwise.
+OpenRouter returns JSON `{"reply": "...", "intents": [...]}`. The program
+validates intents and writes to SQLite; the model never mutates state.
 Data is stored locally in SQLite:
   - Bot default: data/domus.db
   - UI prototype: data/domus_ui.db (DOMUS_UI_DB env var)
@@ -265,10 +267,11 @@ When the bot stops:   "Goodbye, I am going to sleep now."
       * due-date reminders every 60s
       * recurring reminders every 60s
       * morning briefing daily at BRIEFING_HOUR (default 8)
-  - Intent routing: rules first; OpenRouter only when rules return unknown
+  - Intent routing: rules first; OpenRouter `{reply, intents}` when rules miss
+  - Chat-only replies when intents are empty; mutations always go through handlers
   - /private prefix or reply-to-bot → rules-only (no OpenRouter that turn)
   - Regex / rule-based fallback when OpenRouter is unavailable
-  - Unit tests for intent parsing (tests/test_intents.py)
+  - Unit tests: tests/test_intents.py, tests/test_nlp_gold.py, tests/test_chat_contract.py
   - 45-second message timeout with user-friendly error
   - Long replies split at Telegram's 4096-character limit
 
@@ -770,12 +773,15 @@ NLP polish (Aug 2026 end-of-month)
   [x] German Phase A — normalize common DE phrases to EN before rules
   [x] More assignee phrasing — "give X to Y", "Sebastian's task: …"
   [x] Golden tests — tests/test_nlp_polish.py
+  [x] Native chat contract — `{reply, intents}`; gold set 30/20 (tests/test_nlp_gold.py)  # 2026-09-07
 
 
 Domus UI (Aug 2026)
   [x] Household tab — profiles, stats, settings
   [x] Reminders panel — recurring + pending timers (API + chat)
   [x] NLP wired to UI — POST /api/message → handle_user_message → SQLite
+  [x] Chat tab — Domus composer + history; Home is briefing/stats only          # 2026-09-07
+  [ ] Chat with other household members (same Chat tab, later)
   [x] Chat history — conversation_turns in SQLite, GET /api/chat/history
   [x] Kitchen hub — recipe book, unit converter, shared sticky notes, egg timer (soft 5 / custom), meal planner
   [x] Bath hub — shower/toothbrush timers, cleaning checklist, towel laundry, medicine cabinet

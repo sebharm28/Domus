@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#f7eef2" />
+    <title>Einloggen — Domus</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236d2545'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-size='32' fill='white'%3E%E2%97%88%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css?v=2" />
+    <script>
+      (function () {
+        var pref = "system";
+        try {
+          var saved = localStorage.getItem("domus-theme");
+          if (saved === "light" || saved === "dark" || saved === "system") pref = saved;
+        } catch (e) {}
+        var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var resolved = pref === "dark" || (pref === "system" && dark) ? "dark" : "light";
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = pref;
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#inhalt">Zum Inhalt</a>
+    <div class="wrap">
+      <header class="site-header">
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          Domus
+        </a>
+        <div class="header-tools">
+          <div class="theme" role="group" aria-label="Darstellung">
+            <button type="button" data-theme-choice="light">Hell</button>
+            <button type="button" data-theme-choice="dark">Dunkel</button>
+            <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
+          </div>
+          <a class="login-link" href="login.html" aria-current="page">Einloggen</a>
+        </div>
+      </header>
+
+      <main class="panel" id="inhalt">
+        <h1>Einloggen</h1>
+        <p class="lede">Für ein bestehendes Konto. Die Anmeldung prüft diese Seite noch nicht.</p>
+        <form data-access-form novalidate>
+          <label class="field" data-field>
+            <span>E-Mail</span>
+            <input type="email" name="email" autocomplete="username" required />
+            <p class="field-error"></p>
+          </label>
+          <label class="field" data-field>
+            <span>Passwort</span>
+            <input type="password" name="password" autocomplete="current-password" required />
+            <p class="field-error"></p>
+          </label>
+          <button class="button primary" type="submit">Einloggen</button>
+          <p class="status" data-status role="status"></p>
+        </form>
+        <p class="form-note">
+          Passwort zurücksetzen ist vorgesehen und hier noch nicht angebunden. Es wird kein
+          Passwort per E-Mail verschickt.
+        </p>
+        <div class="form-links">
+          <a href="beitreten.html">Haushalt beitreten</a>
+          <a href="erstellen.html">Haushalt erstellen</a>
+        </div>
+      </main>
+    </div>
+    <script src="theme.js"></script>
+  </body>
+</html>

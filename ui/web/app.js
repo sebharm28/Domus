@@ -178,9 +178,10 @@ function applyAuthResult(data) {
 
 function updateHomeContext() {
   const onHome = document.getElementById("view-home")?.classList.contains("is-active");
+  const onChat = document.getElementById("view-chat")?.classList.contains("is-active");
   const apt = currentUser.apartment;
   if (homeApartmentEl) {
-    if (onHome && apt) {
+    if ((onHome || onChat) && apt) {
       homeApartmentEl.textContent = apt;
       homeApartmentEl.hidden = false;
     } else {
@@ -188,10 +189,10 @@ function updateHomeContext() {
     }
   }
   if (chatEmptyHint && apt) {
-    chatEmptyHint.textContent = `No messages yet for ${apt}. Say hi, add to your list, or tap a quick action above.`;
+    chatEmptyHint.textContent = `No messages yet for ${apt}. Say hi, add to your list, or tap a quick action. Household member chat comes later.`;
   } else if (chatEmptyHint) {
     chatEmptyHint.textContent =
-      "Say hi, add something to your list, or use a quick action above.";
+      "Say hi, add something to your list, or use a quick action. Household member chat comes later.";
   }
 }
 
@@ -827,6 +828,10 @@ function switchView(name) {
   if (name === "bath-medicine") loadBathMedicine();
   if (name === "household") loadHousehold();
   if (name === "household-cleaning") loadCleaningPlan();
+  if (name === "chat") {
+    syncChatEmptyState();
+    scrollChatToBottom();
+  }
   updateHomeContext();
 }
 
@@ -849,6 +854,8 @@ document.querySelectorAll(".timer-app").forEach((root) => {
 tabbar.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => switchView(tab.dataset.view));
 });
+
+document.getElementById("home-chat-cta")?.addEventListener("click", () => switchView("chat"));
 
 // ---- API ------------------------------------------------------------------
 async function api(path, body) {
@@ -3089,7 +3096,6 @@ function handleQuickAction(action) {
   }
   if (action === "briefing") {
     loadBriefing();
-    briefingCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     sendMessage("what's on today?");
     return;
   }

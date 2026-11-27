@@ -17,7 +17,7 @@ Telegram household assistant for a shared group chat. See [domus_dev_brief.md](.
 cp .env.example .env
 ```
 
-Fill in at least `TELEGRAM_BOT_TOKEN` for the bot. For the **web UI**, add `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys) — enables smarter chat when built-in rules don't match. Without it, basic list and meal commands still work via rules.
+Fill in at least `TELEGRAM_BOT_TOKEN` for the bot. For the **web UI**, add `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys) — enables native chat when built-in rules don't match (JSON `{reply, intents}`; the program still performs list/meal actions). Without it, basic list and meal commands still work via rules.
 
 ### 3. Run the web UI (recommended product surface)
 
@@ -27,7 +27,7 @@ source .venv/bin/activate
 PYTHONPATH=src python ui/server.py    # http://127.0.0.1:8765
 ```
 
-Open in browser → Home tab for natural-language chat. Check **Household → Settings** for OpenRouter status.
+Open in browser → **Chat** tab for natural-language chat (Home is the daily briefing). Check **Household → Settings** for OpenRouter status.
 
 Default household (empty DB): **Sebastian** @ **Karl-Marx-Allee 5**, password **`test1234`**.
 

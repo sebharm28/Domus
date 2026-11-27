@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 from domus import db
 from domus.config import Settings
 from domus.intents import (
+    Intent,
+    ParsedMessage,
     _parse_correction_intents,
     _parse_with_rules,
     parse_intents,
@@ -101,14 +103,11 @@ class ParseIntentsRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_openrouter_called_when_rules_unknown(self) -> None:
         settings = _test_settings(Path("data/unused.db"))
-        fake_intents = [{"intent": "greeting", "item": None, "due_date": None, "category": None}]
         with patch("domus.intents._parse_with_openrouter", new_callable=AsyncMock) as mock_llm:
-            from domus.intents import Intent
-
-            mock_llm.return_value = [Intent(name="greeting")]
+            mock_llm.return_value = ParsedMessage(intents=[Intent(name="add_todo", item="milk", category="shopping")])
             intents = await parse_intents("quantum flux capacitor", settings)
             mock_llm.assert_called_once()
-            self.assertEqual(intents[0].name, "greeting")
+            self.assertEqual(intents[0].name, "add_todo")
 
 
 class ShoppingMergeTests(unittest.TestCase):
